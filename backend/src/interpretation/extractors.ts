@@ -1,6 +1,5 @@
-import { Unit } from '@findmydeal/core';
 import { z } from 'zod';
-import { isGrounded, numberAppearsIn, numbersIn } from './grounding';
+import { isGrounded, normalizeForMatch, numberAppearsIn, numbersIn } from './grounding';
 import { ContentPart, ExtractResult, StructuredLlm } from './llm';
 
 const COMMON_RULES = [
@@ -13,17 +12,15 @@ const COMMON_RULES = [
 
 // ---------- Buyer request ----------
 
+/** The model names items and their usage only. Numbers are read by countsFor(), deterministically. */
 export const RequestExtraction = z.object({
   items: z.array(z.object({
     itemName: z.string().min(1).describe('Short English name of the item to buy, e.g. "door hinge"'),
     searchQuery: z.string().min(1).describe('English web search phrase to research this item\'s specifications'),
-    quote: z.string().min(1).describe('Verbatim words from the transcript naming the item'),
-    quantity: z.object({ value: z.number().int().positive(), unit: Unit, quote: z.string().min(1) }).nullable()
-      .describe('Quantity of THIS item only if explicitly stated for it; null otherwise'),
+    quote: z.string().min(1).describe('The single verbatim word or words from the transcript naming the item, e.g. "hinges"'),
     usage: z.object({
       text: z.string().min(1).describe('What the item is for, in English'),
-      unitsCount: z.number().int().positive().nullable().describe('Count of the things it is for, e.g. 100 for "100 doors"'),
-      quote: z.string().min(1),
+      quote: z.string().min(1).describe('Verbatim words naming what it is for, including any count, e.g. "100 safety doors"'),
     }).nullable(),
   })).max(10),
   unclear: z.array(z.string()).describe('Parts of the request that could not be understood'),
@@ -35,13 +32,65 @@ export function verifyRequest(transcript: string) {
     const p: string[] = [];
     r.items.forEach((it, i) => {
       if (!isGrounded(it.quote, transcript)) p.push(`items.${i}.quote is not verbatim from the transcript`);
-      if (it.quantity && !isGrounded(it.quantity.quote, transcript)) p.push(`items.${i}.quantity.quote is not verbatim`);
-      if (it.quantity && !numberAppearsIn(it.quantity.value, it.quantity.quote)) p.push(`items.${i}.quantity.value does not appear in its quote`);
       if (it.usage && !isGrounded(it.usage.quote, transcript)) p.push(`items.${i}.usage.quote is not verbatim`);
-      if (it.usage?.unitsCount && !numberAppearsIn(it.usage.unitsCount, it.usage.quote)) p.push(`items.${i}.usage.unitsCount does not appear in its quote`);
     });
     return p;
   };
+}
+
+/** Unit words that may sit between a number and the item ("300 pcs hinges"). */
+const UNIT_WORDS: Readonly<Record<string, 'pcs' | 'set' | 'kg' | 'm' | 'box'>> = {
+  pcs: 'pcs',
+  pc: 'pcs',
+  piece: 'pcs',
+  pieces: 'pcs',
+  nos: 'pcs',
+  nag: 'pcs',
+  नग: 'pcs',
+  पीस: 'pcs',
+  set: 'set',
+  sets: 'set',
+  kg: 'kg',
+  kilo: 'kg',
+  किलो: 'kg',
+  box: 'box',
+  boxes: 'box',
+  m: 'm',
+  meter: 'm',
+  metre: 'm',
+  मीटर: 'm',
+};
+
+const tokens = (text: string): string[] => normalizeForMatch(text.replace(/[०-९]/g, (d) => String('०१२३४५६७८९'.indexOf(d)))).split(' ');
+
+/** Prefix used to match inflections: "hinge"/"hinges", "हिंज"/"हिंजेस". */
+const stemOf = (word: string): string => word.slice(0, Math.max(3, word.length - 2));
+
+/**
+ * Deterministic counts. Item quantity is read only when a number directly precedes the item word
+ * (optionally with a unit word between): "300 hinges", "300 pcs hinges". A number before another
+ * noun ("100 safety doors ... hinges") is not the item quantity. Usage count is the single number
+ * in the usage words. Anything else is null and the buyer is asked.
+ */
+export function countsFor(transcript: string, itemQuote: string, usageQuote: string | null): {
+  quantity: { value: number; unit: 'pcs' | 'set' | 'kg' | 'm' | 'box'; quote: string } | null;
+  unitsCount: number | null;
+} {
+  const t = tokens(transcript);
+  const stem = stemOf(tokens(itemQuote)[0] ?? '');
+  let quantity: ReturnType<typeof countsFor>['quantity'] = null;
+  for (let i = 0; i < t.length && stem; i++) {
+    if (!/^\d+$/.test(t[i])) continue;
+    const unit = UNIT_WORDS[t[i + 1]];
+    const noun = unit ? t[i + 2] : t[i + 1];
+    if (noun?.startsWith(stem)) {
+      const value = Number(t[i]);
+      if (value > 0 && Number.isSafeInteger(value)) quantity = { value, unit: unit ?? 'pcs', quote: [t[i], ...(unit ? [t[i + 1]] : []), noun].join(' ') };
+      break;
+    }
+  }
+  const usageNumbers = usageQuote ? numbersIn(usageQuote).filter((n) => /^\d+$/.test(n)) : [];
+  return { quantity, unitsCount: usageNumbers.length === 1 && Number(usageNumbers[0]) > 0 ? Number(usageNumbers[0]) : null };
 }
 
 export function extractRequest(llm: StructuredLlm, transcript: string): Promise<ExtractResult<RequestExtraction>> {
@@ -50,7 +99,7 @@ export function extractRequest(llm: StructuredLlm, transcript: string): Promise<
     schema: RequestExtraction,
     toolName: 'record_request',
     toolDescription: 'Record the items the buyer wants to purchase',
-    system: `${COMMON_RULES}\nList each distinct item to purchase. A count of doors, windows etc. is usage, not the item quantity.`,
+    system: `${COMMON_RULES}\nList each distinct item to purchase. Do not record quantities; they are read separately. usage is what the items are for, e.g. "100 safety doors".`,
     content: [{ text: `Buyer transcript:\n"""${transcript}"""` }],
     maxTokens: 1500,
     verify: verifyRequest(transcript),

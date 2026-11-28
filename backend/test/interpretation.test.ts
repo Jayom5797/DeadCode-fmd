@@ -1,6 +1,6 @@
 import { ConverseCommand } from '@aws-sdk/client-bedrock-runtime';
 import { z } from 'zod';
-import { groundResearch, numbersNotInFacts, verifyDocument, verifyQuote } from '../src/interpretation/extractors';
+import { countsFor, groundResearch, numbersNotInFacts, verifyDocument, verifyQuote } from '../src/interpretation/extractors';
 import { isGrounded, numberAppearsIn, numbersIn } from '../src/interpretation/grounding';
 import { BedrockStructuredLlm } from '../src/interpretation/llm';
 
@@ -19,6 +19,23 @@ describe('grounding', () => {
   test('draft messages may not introduce numbers', () => {
     expect(numbersNotInFacts('Price 48, delivery 5 days', 'price 48; delivery 5')).toEqual([]);
     expect(numbersNotInFacts('Price 45', 'price 48')).toEqual(['number 45 is not in the facts']);
+  });
+});
+
+describe('deterministic counts', () => {
+  test('number directly before the item is its quantity', () => {
+    expect(countsFor('Mujhe 300 hinges chahiye', 'hinges', null)).toEqual({ quantity: { value: 300, unit: 'pcs', quote: '300 hinges' }, unitsCount: null });
+    expect(countsFor('300 pcs hinge aur 2 kg screws', 'hinge', null).quantity).toEqual({ value: 300, unit: 'pcs', quote: '300 pcs hinge' });
+    expect(countsFor('2 kg screws', 'screws', null).quantity).toEqual({ value: 2, unit: 'kg', quote: '2 kg screws' });
+    expect(countsFor('मुझे ३०० हिंज चाहिए', 'हिंज', null).quantity?.value).toBe(300);
+  });
+  test('a number before another noun is usage, not quantity', () => {
+    expect(countsFor('Mujhe 100 safety doors ke liye hinges chahiye', 'hinges', '100 safety doors')).toEqual({ quantity: null, unitsCount: 100 });
+    expect(countsFor('मला १०० सेफ्टी दरवाजांसाठी बिजागरी हवेत', 'बिजागरी', '१०० सेफ्टी दरवाजांसाठी')).toEqual({ quantity: null, unitsCount: 100 });
+  });
+  test('ambiguous usage counts are not guessed', () => {
+    expect(countsFor('hinges for 100 or 120 doors', 'hinges', '100 or 120 doors').unitsCount).toBeNull();
+    expect(countsFor('hinges', '', null)).toEqual({ quantity: null, unitsCount: null });
   });
 });
 

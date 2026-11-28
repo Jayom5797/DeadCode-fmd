@@ -7,7 +7,7 @@ import { WebSearch } from '../adapters/webSearch';
 import { Messenger } from '../adapters/whatsapp';
 import { AppError } from '../errors';
 import {
-  ChecklistForExtraction, extractDocument, extractQuote, extractRequest, extractResearch, groundResearch, LineForQuote, SearchResult,
+  ChecklistForExtraction, countsFor, extractDocument, extractQuote, extractRequest, extractResearch, groundResearch, LineForQuote, SearchResult,
 } from '../interpretation/extractors';
 import { ContentPart, ExtractResult, StructuredLlm } from '../interpretation/llm';
 import { agreementHash, describePayment, renderAgreement } from '../planning/agreement';
@@ -117,7 +117,17 @@ export class ProcurementService {
       await this.cases.dispatch(caseId, actor, [ev, { type: 'request.captured', transcript: text, language, evidenceId: ev.evidence.evidenceId }, used]);
       throw new AppError('VALIDATION', 'I could not find an item to buy in that request', `Name the item, for example "300 door hinges". ${r.value.unclear.join(' ')}`.trim());
     }
-    const items = r.value.items.map((it, i) => ({ lineId: `L${i + 1}`, ...it }));
+    const items = r.value.items.map((it, i) => {
+      const c = countsFor(text, it.quote, it.usage?.quote ?? null);
+      return {
+        lineId: `L${i + 1}`,
+        itemName: it.itemName,
+        searchQuery: it.searchQuery,
+        quote: it.quote,
+        quantity: c.quantity,
+        usage: it.usage ? { text: it.usage.text, unitsCount: c.unitsCount, quote: it.usage.quote } : null,
+      };
+    });
     return this.cases.dispatch(caseId, actor, [
       ev,
       { type: 'request.captured', transcript: text, language, evidenceId: ev.evidence.evidenceId },

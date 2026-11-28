@@ -80,12 +80,17 @@ export class BackendFunction extends Construct {
     this.props.table.grantReadWriteData(this.fn);
     this.props.evidenceBucket.grantReadWrite(this.fn);
     this.props.uploadsBucket.grantReadWrite(this.fn);
-    // India cross-region profiles route to ap-south-1/ap-south-2; the profile and the underlying models both need permission.
+    // Cross-region inference: the profile and the underlying model in every destination region both need permission.
     // https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-prereq.html
+    const t = this.props.target;
+    const profiles = [...new Set([t.bedrockModelId, t.bedrockVisionModelId])];
     this.fn.addToRolePolicy(new PolicyStatement({
       effect: Effect.ALLOW,
       actions: ['bedrock:InvokeModel'],
-      resources: [`arn:aws:bedrock:${region}:${account}:inference-profile/in.anthropic.*`, 'arn:aws:bedrock:*::foundation-model/anthropic.*'],
+      resources: profiles.flatMap((id) => [
+        `arn:aws:bedrock:${region}:${account}:inference-profile/${id}`,
+        `arn:aws:bedrock:*::foundation-model/${id.replace(/^(in|apac|global|us|eu)\./, '')}`,
+      ]),
     }));
     this.fn.addToRolePolicy(new PolicyStatement({
       effect: Effect.ALLOW,

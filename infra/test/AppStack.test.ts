@@ -42,17 +42,20 @@ describe('AppStack', () => {
     t.hasResourceProperties('AWS::ApiGatewayV2::Stage', { StageName: '$default', DefaultRouteSettings: { ThrottlingRateLimit: DEV.apiRateLimit, ThrottlingBurstLimit: DEV.apiBurstLimit } });
   });
 
-  test('backend functions: Node 22 on ARM, explicit log groups, India Bedrock profile', () => {
+  test('backend functions: Node 22 on ARM, explicit log groups, configured Bedrock profile', () => {
     t.resourcePropertiesCountIs('AWS::Lambda::Function', { Runtime: 'nodejs22.x', Architectures: ['arm64'] }, 2);
     t.hasResourceProperties('AWS::Lambda::Function', { Environment: { Variables: Match.objectLike({ BEDROCK_MODEL_ID: DEV.bedrockModelId, SSM_APP_BASE_URL: '/findmydeal/dev/app-base-url' }) } });
     t.hasResource('AWS::Logs::LogGroup', { DeletionPolicy: 'Delete' });
   });
 
-  test('IAM is scoped: Bedrock India profiles, project SSM path, WhatsApp phone numbers', () => {
+  test('IAM is scoped: configured Bedrock model only, project SSM path, WhatsApp phone numbers', () => {
     const statements = Object.values(json.Resources as Record<string, { Type: string; Properties: { PolicyDocument?: { Statement: { Action: unknown; Resource: unknown }[] } } }>)
       .filter((r) => r.Type === 'AWS::IAM::Policy').flatMap((r) => r.Properties.PolicyDocument!.Statement);
     const find = (action: string) => statements.filter((s) => (Array.isArray(s.Action) ? s.Action : [s.Action]).includes(action));
-    expect(JSON.stringify(find('bedrock:InvokeModel').map((s) => s.Resource))).toMatch(/inference-profile\/in\.anthropic\.\*/);
+    const bedrock = JSON.stringify(find('bedrock:InvokeModel').map((s) => s.Resource));
+    expect(bedrock).toContain(`inference-profile/${DEV.bedrockModelId}`);
+    expect(bedrock).toContain(`foundation-model/${DEV.bedrockModelId.replace(/^\w+\./, '')}`);
+    expect(bedrock).not.toMatch(/foundation-model\/\*"/);
     expect(JSON.stringify(find('ssm:GetParameter').map((s) => s.Resource))).toMatch(/parameter\/findmydeal\/dev\/\*/);
     expect(JSON.stringify(find('social-messaging:SendWhatsAppMessage').map((s) => s.Resource))).toMatch(/phone-number-id\/\*/);
     expect(statements.some((s) => s.Action === '*' || (Array.isArray(s.Action) && s.Action.includes('*')))).toBe(false);

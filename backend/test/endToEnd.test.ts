@@ -269,10 +269,18 @@ describe('end-to-end procurement (100 safety doors)', () => {
     expect((await h.svc.view(s.caseId, buyer)).state.request?.transcript).toBe('Best rate find karo');
   });
 
-  test('hallucinated quantity is rejected', async () => {
+  test('quantities come from the transcript, not the model (live Bedrock gave hinges = 100 doors)', async () => {
     const h = harness({
-      'request extraction': [{ items: [{ itemName: 'door hinge', searchQuery: 'hinge', quote: 'hinges', quantity: { value: 300, unit: 'pcs', quote: '100 safety doors' }, usage: null }], unclear: [] }],
+      'request extraction': [{ items: [{ itemName: 'door hinge', searchQuery: 'hinge', quote: 'hinges', quantity: { value: 100, unit: 'pcs', quote: '100 safety doors' }, usage: { text: 'safety doors', unitsCount: 7, quote: '100 safety doors' } }], unclear: [] }],
     });
+    const s = await h.svc.open(buyer, profile);
+    const r = await h.svc.captureRequest(s.caseId, buyer, transcript, 'hinglish');
+    expect(r.lines.L1.quantity).toBeNull();
+    expect(r.lines.L1.item.usage?.unitsCount).toBe(100);
+  });
+
+  test('invented item words are rejected', async () => {
+    const h = harness({ 'request extraction': [{ items: [{ itemName: 'door lock', searchQuery: 'lock', quote: 'locks', usage: null }], unclear: [] }] });
     const s = await h.svc.open(buyer, profile);
     await expect(h.svc.captureRequest(s.caseId, buyer, transcript, 'hinglish')).rejects.toMatchObject({ code: 'LLM_INVALID_OUTPUT' });
   });
