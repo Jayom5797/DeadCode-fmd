@@ -1,152 +1,51 @@
-\# Product Steering — Intent \& Non-Intent
-
-
-
-\## Product Identity
-
-
-
-This system is an \*\*Intent-Driven, Stateful Natural Language Investigation Interface for MongoDB\*\*.
-
-
-
-It exists to allow \*\*non-technical users\*\* to explore MongoDB data safely, incrementally, and explainably \*\*without writing queries\*\*.
-
-
-
-This is NOT:
-
-\- A chatbot
-
-\- A BI dashboard builder
-
-\- A free-form data playground
-
-\- A natural language to MongoDB query generator
-
-
-
+---
+title: Product Principles
+inclusion: always
 ---
 
+# Product Principles
 
+Reusable rules for any product where software, including an LLM, acts on behalf of a user. Project-specific identity, users, scope and non-goals live in the project's own docs, not here.
 
-\## Primary User
+## Know the product before building
 
+- Read the project brief first: `docs/PRODUCT.md`, `docs/ROADMAP.md`, or the README, whichever exists.
+- If no brief exists, or it does not answer the question, ask. Never infer product scope from code alone.
+- Features not in the brief need the owner's approval before they are built.
 
+## The user stays in control
 
-\- Business users
+- No external or irreversible action (sending a message, placing an order, moving money, signing, deleting data) without an explicit user action for that specific step.
+- Drafts, previews and recommendations are fine; executing them is the user's decision.
+- The user can review, edit, cancel or go back at every step.
 
-\- Analysts without MongoDB query expertise
+## Never fabricate
 
-\- Stakeholders performing exploratory analysis
+- Never invent data, fields, entities, numbers, quotes, citations or capabilities.
+- Unknown values stay unknown and are shown as missing, not filled with a plausible guess.
+- Every derived or extracted value carries its source and a status: **confirmed**, **needs confirmation**, or **missing**.
+- Simulated, sample or demo data is always visibly labelled as such.
 
+## Ask, then act
 
+- When intent or a critical detail is ambiguous, ask one essential question at a time.
+- State assumptions visibly next to the result they affect.
+- Do not ask for what is already known.
 
-They are:
+## Failure definition
 
-\- Goal-oriented
+A response or action is a failure if it:
 
-\- Contextual
+- Executes something incorrect silently
+- Shows misleading or unverifiable data
+- Hides an assumption the result depends on
+- Trades correctness for convenience or speed
 
-\- Non-deterministic in phrasing
+A clear refusal or a "cannot do this yet" is better than a partially correct result.
 
-\- Intolerant of silent errors
+## Priorities when they conflict
 
-
-
-They are NOT:
-
-\- Developers
-
-\- DBAs
-
-\- Power users seeking query expressiveness
-
-
-
----
-
-
-
-\## Core User Goal
-
-
-
-Enable users to \*\*investigate data conversationally\*\*, where:
-
-\- Each query builds on prior context
-
-\- Intent is clarified before execution
-
-\- Results are explainable
-
-\- Invalid questions fail loudly and safely
-
-
-
----
-
-
-
-\## Explicit Non-Goals
-
-
-
-The system MUST NOT:
-
-\- Support data mutation (insert/update/delete)
-
-\- Support arbitrary query expressiveness
-
-\- Guess intent without confirmation when ambiguous
-
-\- Hide or auto-correct schema mismatches
-
-\- Optimize for speed over correctness
-
-\- Provide “smart” answers without traceability
-
-
-
----
-
-
-
-\## Failure Definition
-
-
-
-A response is considered a FAILURE if:
-
-\- It executes an incorrect query silently
-
-\- It returns misleading data
-
-\- It fabricates fields or joins
-
-\- It hides assumptions from the user
-
-\- It prioritizes convenience over correctness
-
-
-
-Correct refusal is preferable to partial correctness.
-
-
-
----
-
-
-
-\## Product Invariants
-
-
-
-\- Investigation > Querying
-
-\- Explicit intent > inferred intent
-
-\- Explainability > UX polish
-
-\- Safety > completeness
-
+1. Safety and user control
+2. Correctness and traceability
+3. Clarity of explanation
+4. Speed and polish

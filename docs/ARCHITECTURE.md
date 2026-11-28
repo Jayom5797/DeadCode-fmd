@@ -11,14 +11,33 @@
 | Data | DynamoDB (single table) | Serverless, per-purchase access pattern |
 | Evidence | S3 with Object Lock (GOVERNANCE mode, 1-day retention in dev/demo) + SHA-256 hash chain | Tamper-evident ledger that `fmd:destroy` can still delete. COMPLIANCE mode only for a real production stage. |
 | Validation | Zod schemas shared by frontend and backend | Workspace tech steering |
-| Speech to text | Amazon Transcribe streaming (hi-IN, en-IN) | Benchmark Marathi and Hinglish before locking |
-| Speech output | Amazon Polly (Hindi and Indian English voices) | |
+| Speech to text | **Undecided.** Behind a `SpeechToText` adapter interface. Chosen by a Phase 1 benchmark (see "Voice candidates") | No provider lock-in; decision from measured accuracy on our own clips |
+| Speech output | **Undecided.** Behind a `TextToSpeech` adapter. Browser `speechSynthesis` until the benchmark picks one | Spoken replies are short; text is always shown |
 | Understanding | Amazon Bedrock, India profiles `in.anthropic.claude-haiku-4-5-20251001-v1:0` (default) and `in.anthropic.claude-sonnet-5` (hard cases) | Verified available in ap-south-1 |
 | Documents | Amazon Textract (invoices), Bedrock vision (door photos) | |
 | Messaging | AWS End User Messaging Social (WhatsApp) | Native AWS, webhook via SNS |
 | Auth | Amazon Cognito, phone OTP | Owners use phones, not email |
 | Payments | Paytm Payment Gateway payment links (staging first) | Buyer-initiated advance payment |
 | Frontend | React + Vite + TypeScript, CSS modules, S3 + CloudFront | Workspace React steering |
+
+## Voice candidates (Phase 1 benchmark)
+
+Speech-to-text accuracy on Hinglish and Marathi decides the product; text-to-speech is secondary.
+Benchmark: 20+ recorded clips (Hinglish, Hindi, Marathi) containing domain terms (hinge, D-handle, 100 mm, SS 304, quantities). Measure word error rate, latency, cost per minute, and where audio is processed.
+
+| Candidate | Type | Languages (per vendor docs) | Runs where | Notes |
+|---|---|---|---|---|
+| Sarvam Saarika / Saaras | Paid API, ₹100 free credits | 11 Indian languages incl. Marathi, code-mixed | Sarvam cloud | Easiest to integrate; not free at volume |
+| AI4Bharat IndicConformer 600M (MIT) / Indic-Transcribe | Open weights | 22+ Indian languages incl. Marathi | Self-hosted server | Python/PyTorch or ONNX; needs CPU/GPU compute we pay for. Indic-Transcribe licence UNVERIFIED |
+| Shunya Labs zero-stt-hinglish (Whisper-medium based) | Open weights, ONNX | Hinglish only | Browser via Transformers.js | No Marathi; large download for phones. Licence UNVERIFIED |
+| Amazon Transcribe | AWS managed | hi-IN, en-IN streaming; mr-IN streaming marked with a footnote | AWS | Baseline. Marathi streaming in ap-south-1 UNVERIFIED |
+
+| TTS candidate | Notes |
+|---|---|
+| Browser `speechSynthesis` | Free, zero infra; voice quality depends on the device |
+| Sarvam Bulbul | Paid API (₹20 per 10K characters on v4 Flash per Sarvam pricing page); 11 languages incl. Marathi |
+| AI4Bharat Indic Parler-TTS | Open weights, 21 languages incl. Marathi; needs GPU server for low latency |
+| Kokoro-82M | Rejected: Hindi voices graded C on minutes of data, no Marathi (hexgrad VOICES.md) |
 
 ## Layers
 
