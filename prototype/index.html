@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FindMyDeal · Voice procurement agent (prototype)</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to main content</a>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo" aria-hidden="true">F</span>
+    <div><strong>FindMyDeal</strong><span class="brand-sub">Voice procurement agent for small businesses</span></div>
+  </div>
+  <div class="top-actions">
+    <span class="tag demo" title="All suppliers, calls and quotes are fictional">DEMO DATA</span>
+    <button class="btn ghost" data-action="cancelPurchase" id="btnCancel">Cancel purchase</button>
+    <button class="btn" data-action="newPurchase">Start new purchase</button>
+  </div>
+</header>
+<div class="demo-bar" role="note">Prototype. Suppliers, calls, WhatsApp messages and quotes are simulated. Nothing is sent, recorded, signed or ordered.</div>
+<nav id="stepper" class="stepper" aria-label="Purchase workflow"></nav>
+<div class="shell">
+  <main id="main" tabindex="-1"></main>
+  <aside id="side" class="side" aria-label="Active purchase summary"></aside>
+</div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<dialog id="modal"></dialog>
+<script src="app.js"></script>
+</body>
+</html>
