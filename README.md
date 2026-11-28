@@ -11,7 +11,8 @@ Live (dev): see the `AppUrl` output of `FindMyDeal-App-dev`.
 | `core/` | `@findmydeal/core`: deterministic domain logic |
 | `backend/` | `@findmydeal/backend`: case ledger, AI extraction, integrations, HTTP API |
 | `frontend/` | React buyer workspace and dealer agreement page |
-| `infra/` | AWS CDK app, Lambda handlers, `fmd:status` / `fmd:destroy` |
+| `infra/` | AWS CDK app, Lambda handler, `fmd:status` / `fmd:destroy` |
+| `whatsapp-gateway/` | WhatsApp Web gateway (Baileys): `npm ci && npm test && npm run build` before deploying |
 | `prototype/` | Original static prototype (reference) |
 | `docs/` | `ROADMAP.md`, `ARCHITECTURE.md`, `OPERATIONS.md`, `PENDING.md` |
 

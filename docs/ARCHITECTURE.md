@@ -9,15 +9,15 @@
 | Web app | React 19 + Vite, S3 + CloudFront, API on the same origin at `/api/*` | `frontend/`. CSP, HSTS, frame-deny headers |
 | Sign-in | Amazon Cognito user pool, email + password, Lite plan | Phone OTP pending DLT sender registration |
 | API | API Gateway HTTP API (JWT authorizer, throttled) → one Lambda (Node.js 22, ARM) | Public dealer routes `/api/public/*` use an unguessable token instead of sign-in |
-| Dealer replies | AWS End User Messaging Social (WhatsApp) → SNS → Lambda, dead-letter queue | Text, photo and PDF quotes |
+| WhatsApp | whatsapp-gateway/: Baileys v7 (WhatsApp Web), Express, Socket.IO, qrcode, pino, dayjs, on one EC2 t4g.micro behind CloudFront /wa/* | Per-buyer linking (QR or pairing code), sessions in DynamoDB, paced sends; replies posted to /api/internal/whatsapp/inbound with a shared secret |
 | Case state | Event-sourced ledger in DynamoDB (on-demand), SHA-256 hash chain | Every change is a validated event; state is the replay. No Step Functions: waits for dealers are buyer-driven, not timers |
 | Evidence | S3 with Object Lock (GOVERNANCE, 1 day), SHA-256 per file | Transcripts, web sources, uploads, dealer messages, calls, agreements, acceptances |
 | Understanding | Amazon Bedrock Converse with one forced tool, temperature 0 | Model: `apac.amazon.nova-pro-v1:0` now; `in.anthropic.claude-haiku-4-5` once approved (PENDING #6) |
 | Speech-to-text | Sarvam Saaras v4 (codemix mode), browser speech fallback | Decided by `bench:voice` on real clips |
 | Spoken replies | Browser speech synthesis, opt-in | Text is always on screen |
 | Web research | Tavily search API | Specs kept only with verbatim evidence from a cited page |
-| Dealer discovery | Google Places (New) Text Search; freight distance via Routes API | Plus buyer-added dealers |
-| Calls | `Telephony` port, unconfigured | Provider pending (PENDING #8) |
+| Dealer discovery | Google Places adapter today (no key); Ola Maps planned | Plus buyer-added dealers |
+| Calls | `Telephony` port | OmniDimension planned (PENDING #8) |
 | Payment | UPI intent link to the dealer's own UPI ID | Opens in Paytm or any UPI app. FindMyDeal never holds money |
 | Validation | Zod at every boundary | Shared types `core` → `backend` → `frontend` |
 | Monitoring | AWS Budgets (Project tag), CloudWatch alarms → SNS | `OPERATIONS.md` |
@@ -28,7 +28,8 @@
 core/       @findmydeal/core      pure domain: schemas, money, GST, landed cost, scoring, commitment check, ledger
 backend/    @findmydeal/backend   session, interpretation, validation, planning, adapters, HTTP router
 frontend/   React app             buyer workspace and dealer agreement page
-infra/      CDK app               stacks, constructs, Lambda handlers, fmd:status / fmd:destroy
+infra/      CDK app               stacks, constructs, Lambda handler, fmd:status / fmd:destroy
+whatsapp-gateway/  WhatsApp Web gateway (Node, Baileys, Socket.IO)
 prototype/  static clickable prototype (reference only)
 ```
 
