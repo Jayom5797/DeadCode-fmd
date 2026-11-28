@@ -2,6 +2,7 @@ import { FormEvent, ReactNode, useEffect, useRef, useState } from 'react';
 import { api, toBase64 } from '../../api';
 import { ErrorBox, EvidenceButton, StatusTag, useAction } from '../../components';
 import type { NextStep } from '../../types';
+import { speak } from '../../voice';
 import s from '../../ui.module.css';
 import type { StepProps } from '../Workspace';
 
@@ -92,6 +93,15 @@ function NextCard({ next, caseId, reload, view }: { next: NextStep; caseId: stri
   useEffect(() => { setValue(''); }, [JSON.stringify(next)]);
   const act = useAction(async (fn: () => Promise<unknown>) => { await fn(); await reload(); });
   const answer = (lineId: string, key: string, v: string): void => void act.run(() => api.post(`/cases/${caseId}/lines/${lineId}/answers`, { key, value: v }));
+  const spoken = {
+    discrepancy: next.kind === 'discrepancy' ? `Your sources disagree on ${next.label}. Which one is right?` : '',
+    confirm: next.kind === 'confirm' ? `Is ${next.label} ${next.value}?` : '',
+    ask: next.kind === 'ask' ? `What ${next.label} do you need?` : '',
+    quantity: next.kind === 'quantity' ? `How many ${next.itemName} do you need?` : '',
+    hsn: next.kind === 'hsn' ? `What is the HSN code for ${next.itemName}?` : '',
+    ready: next.kind === 'ready' ? 'Everything is confirmed. Please confirm the requirement.' : '',
+  }[next.kind as 'ask'] ?? '';
+  useEffect(() => { speak(spoken); }, [spoken]);
   const submit = (e: FormEvent, f: () => void): void => { e.preventDefault(); f(); };
 
   let body: ReactNode = null;

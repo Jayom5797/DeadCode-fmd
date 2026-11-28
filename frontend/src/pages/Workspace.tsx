@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError } from '../api';
+import { navigate } from '../App';
+import { setSpeakEnabled, speakEnabled } from '../voice';
 import { ErrorBox, Tag, useAction } from '../components';
 import { inr } from '../format';
 import type { CaseView } from '../types';
@@ -67,6 +69,8 @@ export function Workspace({ caseId, onSessionExpired }: { caseId: string; onSess
           <span className={s.spacer} />
           <span className={`${s.small} ${s.muted}`}>No order is placed and no money moves without your action.</span>
           {st.status !== 'closed' && st.status !== 'cancelled' && <CancelButton caseId={caseId} reload={reload} />}
+          <DeleteButton caseId={caseId} />
+          <SpeakToggle />
         </div>
       </section>
       {st.status === 'cancelled' && <div className={`${s.alert} ${s.alertWarn}`}>This purchase was cancelled: {st.cancelReason}</div>}
@@ -74,6 +78,22 @@ export function Workspace({ caseId, onSessionExpired }: { caseId: string; onSess
       <Body {...props} />
     </>
   );
+}
+
+function DeleteButton({ caseId }: { caseId: string }) {
+  const act = useAction(async () => {
+    const typed = window.prompt('This permanently deletes this purchase, its messages, uploads and deal record. It cannot be undone. Type DELETE to confirm.');
+    if (typed !== 'DELETE') return;
+    await api.del(`/cases/${caseId}`, { confirm: 'DELETE' });
+    navigate('/');
+  });
+  return <><button className={`${s.btn} ${s.sec} ${s.sm}`} onClick={() => void act.run()} disabled={act.busy}>Delete data</button><ErrorBox error={act.error} /></>;
+}
+
+function SpeakToggle() {
+  const [on, setOn] = useState(speakEnabled());
+  if (!('speechSynthesis' in window)) return null;
+  return <label className={s.small}><input type="checkbox" checked={on} onChange={(e) => { setSpeakEnabled(e.target.checked); setOn(e.target.checked); }} /> Read questions aloud</label>;
 }
 
 function CancelButton({ caseId, reload }: { caseId: string; reload: () => Promise<void> }) {

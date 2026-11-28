@@ -7,6 +7,7 @@ import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { GoogleMaps } from '../adapters/maps';
 import { SecretReader } from '../adapters/secrets';
 import { SarvamSpeechToText } from '../adapters/speech';
+import { UnconfiguredTelephony } from '../adapters/telephony';
 import { DynamoCaseRepository, S3EvidenceStore } from '../adapters/storage';
 import { TavilySearch } from '../adapters/webSearch';
 import { EndUserMessagingWhatsApp, WhatsAppMediaFetcher } from '../adapters/whatsapp';
@@ -30,6 +31,7 @@ export function buildRuntime(env: NodeJS.ProcessEnv = process.env) {
     search: new TavilySearch(() => secrets.get('Web search (Tavily)', 'SSM_TAVILY_KEY', cfg.SSM_TAVILY_KEY)),
     maps: new GoogleMaps(() => secrets.get('Google Maps', 'SSM_GOOGLE_MAPS_KEY', cfg.SSM_GOOGLE_MAPS_KEY)),
     speech: new SarvamSpeechToText(() => secrets.get('Speech-to-text (Sarvam)', 'SSM_SARVAM_KEY', cfg.SSM_SARVAM_KEY)),
+    telephony: new UnconfiguredTelephony(),
     messenger: new EndUserMessagingWhatsApp(social, {
       phoneNumberId: cfg.WHATSAPP_PHONE_NUMBER_ID,
       metaApiVersion: cfg.WHATSAPP_META_API_VERSION,

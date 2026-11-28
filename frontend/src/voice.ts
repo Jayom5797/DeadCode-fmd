@@ -54,3 +54,18 @@ export function browserRecognizer(lang: string): { start(onText: (t: string) => 
 }
 
 export const isNotConfigured = (e: unknown): boolean => e instanceof ApiError && e.code === 'NOT_CONFIGURED';
+
+// ---------- Spoken replies (browser text-to-speech; text is always shown too) ----------
+
+const SPEAK_KEY = 'fmd.speak';
+export const speakEnabled = (): boolean => localStorage.getItem(SPEAK_KEY) === '1';
+export const setSpeakEnabled = (on: boolean): void => { localStorage.setItem(SPEAK_KEY, on ? '1' : '0'); if (!on && 'speechSynthesis' in window) speechSynthesis.cancel(); };
+
+/** Speaks a short prompt if the buyer turned it on. Uses a Hindi voice for Devanagari text when the device has one. */
+export function speak(text: string): void {
+  if (!speakEnabled() || !('speechSynthesis' in window) || !text.trim()) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text.slice(0, 300));
+  u.lang = /[\u0900-\u097F]/.test(text) ? 'hi-IN' : 'en-IN';
+  speechSynthesis.speak(u);
+}

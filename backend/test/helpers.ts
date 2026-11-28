@@ -8,6 +8,7 @@ import { AppError } from '../src/errors';
 import { SearchResult } from '../src/interpretation/extractors';
 import { ExtractRequest, ExtractResult, StructuredLlm } from '../src/interpretation/llm';
 import { CaseService } from '../src/session/caseService';
+import { CallRequest } from '../src/adapters/telephony';
 import { Clock, IdGenerator } from '../src/session/ports';
 
 /** Returns scripted outputs per purpose but enforces the real schema and grounding checks. */
@@ -74,8 +75,9 @@ export function harness(outputs: Record<string, unknown[]>, opts: { search?: Web
   const llm = new ScriptedLlm(outputs);
   const messenger = new RecordingMessenger();
   const maps = opts.maps ?? new FakeMaps();
-  const svc = new ProcurementService(cases, repo, { llm, search: opts.search ?? new FakeSearch({}), maps, messenger, speech: noSpeech }, {
+  const telephony = { startCall: jest.fn<Promise<{ callId: string }>, [CallRequest]>().mockRejectedValue(new AppError('NOT_CONFIGURED', 'Calling agent telephony is not configured', 'Choose a provider')) };
+  const svc = new ProcurementService(cases, repo, { llm, search: opts.search ?? new FakeSearch({}), maps, messenger, speech: noSpeech, telephony }, {
     llmTokenBudgetPerCase: 100_000, appBaseUrl: async () => 'https://app.example.in', ...opts.limits,
   });
-  return { repo, store, cases, llm, messenger, maps, svc, clock };
+  return { repo, store, cases, llm, messenger, maps, svc, clock, telephony };
 }

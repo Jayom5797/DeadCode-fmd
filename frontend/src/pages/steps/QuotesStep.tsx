@@ -108,6 +108,18 @@ function DealerCard({ dealer, view, caseId, reload, editable }: { dealer: CaseDe
           {' '}<button className={`${s.btn} ${s.sm}`} disabled={act.busy} onClick={() => void act.run(() => api.post(`/cases/${caseId}/dealers/${dealer.dealerId}/confirmation`))}>{pendingConf ? 'Send again' : 'Send for written confirmation'}</button>
         </div>
       )}
+      {editable && st.mandate?.allowCalls && dealer.phoneE164 && (
+        <div className={s.actions}>
+          <span className={s.small}>AI phone call in</span>
+          {(['hi', 'mr', 'en'] as const).map((lang) => (
+            <button key={lang} className={`${s.btn} ${s.sec} ${s.sm}`} disabled={act.busy}
+              onClick={() => { if (window.confirm(`Call ${dealer.name} now? The call starts by saying it is an AI assistant calling for you, and is recorded. It never agrees above your walk-away price.`)) void act.run(() => api.post(`/cases/${caseId}/dealers/${dealer.dealerId}/call`, { language: lang })); }}>
+              {{ hi: 'Hindi', mr: 'Marathi', en: 'English' }[lang]}
+            </button>
+          ))}
+          {o?.channel === 'call' && o.status === 'failed' && <span className={`${s.small} ${s.muted}`}>Use “Record what was said on a phone call” below after calling yourself.</span>}
+        </div>
+      )}
       {latest && editable && st.mandate && (
         <div className={s.actions}>
           <button className={`${s.btn} ${s.sec} ${s.sm}`} onClick={() => void loadPlan.run()}>Check against my limits</button>

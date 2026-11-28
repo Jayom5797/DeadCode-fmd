@@ -74,6 +74,24 @@ export class CaseService {
     return body;
   }
 
+  /**
+   * Permanently erases a case at the owner's request (DPDP Act 2023 s.12, right to erasure).
+   * Evidence files go first so a partial failure can be retried; the ledger and indexes last.
+   * WhatsApp media copies in the uploads bucket expire by lifecycle rule within 30 days.
+   */
+  async erase(caseId: string, actor: Actor): Promise<{ evidenceFilesDeleted: number }> {
+    const state = await this.get(caseId, actor);
+    if (actor.kind !== 'buyer') throw new AppError('FORBIDDEN', 'Only the buyer can delete a purchase', 'Sign in as the buyer');
+    const indexes = [
+      ...Object.values(state.dealers).filter((d) => d.phoneE164).map((d) => ({ kind: 'dealerPhone' as const, key: d.phoneE164! })),
+      ...(state.agreement ? [{ kind: 'agreementToken' as const, key: state.agreement.tokenHash }] : []),
+    ];
+    const evidenceFilesDeleted = await this.evidenceStore.deleteCase(caseId);
+    await this.repo.deleteCase(caseId, state.ownerId, indexes);
+    console.info(JSON.stringify({ level: 'info', msg: 'case erased', caseId, evidenceFilesDeleted }));
+    return { evidenceFilesDeleted };
+  }
+
   newId(prefix: string): string {
     return this.ids.id(prefix);
   }

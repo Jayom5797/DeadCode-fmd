@@ -33,10 +33,18 @@ describe('HTTP router', () => {
     expect(view.next).toEqual({ kind: 'research', lineId: 'L1', itemName: 'door hinge' });
     const ledger = JSON.parse((await call('GET', `/cases/${caseId}/ledger`)).body!);
     expect(ledger.verification.valid).toBe(true);
+    expect((await call('DELETE', `/cases/${caseId}`, {})).statusCode).toBe(400);
+    expect((await call('DELETE', `/cases/${caseId}`, { confirm: 'DELETE' }, 'u2')).statusCode).toBe(404);
     const evId = view.state.request.evidenceId;
     const evidence = JSON.parse((await call('GET', `/cases/${caseId}/evidence/${evId}`)).body!);
     expect(evidence.text).toBe('hinges chahiye');
     expect((await call('GET', `/cases/${caseId}/evidence/nope`)).statusCode).toBe(404);
+
+    const erased = await call('DELETE', `/cases/${caseId}`, { confirm: 'DELETE' });
+    expect(JSON.parse(erased.body!)).toEqual({ evidenceFilesDeleted: 1 });
+    expect((await call('GET', `/cases/${caseId}`)).statusCode).toBe(404);
+    expect(JSON.parse((await call('GET', '/cases')).body!)).toEqual([]);
+    expect(h.store.objects.size).toBe(0);
   });
 
   test('rejects unauthenticated, invalid and unknown requests with actionable errors', async () => {

@@ -79,6 +79,12 @@ export class BackendFunction extends Construct {
     const stage = this.props.target.stage;
     this.props.table.grantReadWriteData(this.fn);
     this.props.evidenceBucket.grantReadWrite(this.fn);
+    // Buyer-requested erasure (DPDP) must remove Object Lock GOVERNANCE versions.
+    this.fn.addToRolePolicy(new PolicyStatement({
+      effect: Effect.ALLOW,
+      actions: ['s3:BypassGovernanceRetention', 's3:DeleteObjectVersion', 's3:ListBucketVersions'],
+      resources: [this.props.evidenceBucket.bucketArn, this.props.evidenceBucket.arnForObjects('cases/*')],
+    }));
     this.props.uploadsBucket.grantReadWrite(this.fn);
     // Cross-region inference: the profile and the underlying model in every destination region both need permission.
     // https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-prereq.html

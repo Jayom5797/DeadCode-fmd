@@ -62,6 +62,7 @@ export function DealersStep({ view, caseId, reload, goTo }: StepProps) {
       <section className={s.panel}>
         <h2>Selected dealers ({dealers.length})</h2>
         {!dealers.length && <div className={s.empty}>No dealers yet.</div>}
+        {!!dealers.length && <p className={`${s.small} ${s.muted}`}>Add only businesses you may contact for this purchase. Their name and number are stored with this purchase and deleted with it.</p>}
         <ul className={s.list}>
           {dealers.map((d) => (
             <li key={d.dealerId}>

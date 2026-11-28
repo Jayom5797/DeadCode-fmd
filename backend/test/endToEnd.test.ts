@@ -255,6 +255,25 @@ describe('end-to-end procurement (100 safety doors)', () => {
     expect(Object.values(s.outreach)[0]).toMatchObject({ status: 'failed', lastError: expect.stringMatching(/not configured/) });
   });
 
+  test('AI calls need mandate permission, disclose they are AI, and record failure when telephony is missing', async () => {
+    const h = harness(scripted(), { search: new FakeSearch({ hinge: [HINGE_GUIDE, HSN_PAGE], handle: [HANDLE_GUIDE] }) });
+    const id = await readyCase(h);
+    const s = await h.svc.addDealer(id, buyer, { name: 'X', city: 'Pune', stateCode: '27', phoneE164: '+919800000009', address: null, source: 'buyer', sourceRef: null, location: null });
+    const dealerId = Object.keys(s.dealers)[0];
+    const lines = { L1: { targetPaise: 4500, walkAwayPaise: 5200 }, L2: { targetPaise: 11500, walkAwayPaise: 13000 } };
+    await h.svc.setMandate(id, buyer, { lines, maxDeliveryDays: null, allowCalls: false, freightRatePaisePerKm: null });
+    await expect(h.svc.startCall(id, buyer, dealerId, 'hi')).rejects.toThrow(/Calls are not allowed/);
+    await h.svc.setMandate(id, buyer, { lines, maxDeliveryDays: null, allowCalls: true, freightRatePaisePerKm: null });
+    const after = await h.svc.startCall(id, buyer, dealerId, 'hi');
+    expect(after.outreach[dealerId]).toMatchObject({ status: 'failed', channel: 'call', lastError: expect.stringMatching(/not configured/) });
+    const req = h.telephony.startCall.mock.calls[0][0];
+    expect(req.disclosure).toMatch(/AI सहायक/);
+    expect(req.disclosure).toMatch(/रिकॉर्ड/);
+    expect(req.script.items[0]).toMatchObject({ lineId: 'L1', quantity: 300, targetPaise: 4500, walkAwayPaise: 5200 });
+    expect(req.script.askFor).toContain('UPI ID for the advance');
+    await expect(h.svc.startCall(id, stranger, dealerId, 'hi')).rejects.toThrow(/not found/i);
+  });
+
   test('token budget stops further AI calls', async () => {
     const h = harness(scripted(), { limits: { llmTokenBudgetPerCase: 100 } });
     const s = await h.svc.open(buyer, profile);

@@ -1,7 +1,8 @@
 import { TransactionCanceledException } from '@aws-sdk/client-dynamodb';
-import { QueryCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
+import { DeleteObjectsCommand, ListObjectVersionsCommand } from '@aws-sdk/client-s3';
+import { BatchWriteCommand, QueryCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
 import { appendEntry, LedgerEntry } from '@findmydeal/core';
-import { DynamoCaseRepository, MemoryCaseRepository } from '../src/adapters/storage';
+import { DynamoCaseRepository, MemoryCaseRepository, S3EvidenceStore } from '../src/adapters/storage';
 import { applyEvent, reduce } from '../src/session/caseState';
 import { Actor, BuyerProfile } from '../src/session/events';
 
@@ -100,6 +101,35 @@ describe('repositories', () => {
     send.mockRejectedValueOnce(new Error('boom'));
     await expect(repo.appendEntries('c1', 'u1', [c[1]])).rejects.toThrow('boom');
     await expect(repo.appendEntries('c1', 'u1', await entries(100))).rejects.toMatchObject({ code: 'VALIDATION' });
+  });
+
+  test('dynamo repo erases ledger, owner and lookup items, retrying unprocessed deletes', async () => {
+    const send = jest.fn()
+      .mockResolvedValueOnce({ Items: [{ pk: 'CASE#c1', sk: 'EVT#00000000' }, { pk: 'CASE#c1', sk: 'EVT#00000001' }] })
+      .mockResolvedValueOnce({ UnprocessedItems: { tbl: [{ DeleteRequest: { Key: { pk: 'CASE#c1', sk: 'EVT#00000001' } } }] } })
+      .mockResolvedValueOnce({});
+    const repo = new DynamoCaseRepository({ send } as never, 'tbl');
+    await repo.deleteCase('c1', 'u1', [{ kind: 'dealerPhone', key: '+91' }]);
+    const batch = send.mock.calls[1][0] as BatchWriteCommand;
+    expect(batch.input.RequestItems!.tbl.map((r) => r.DeleteRequest!.Key)).toEqual([
+      { pk: 'OWNER#u1', sk: 'CASE#c1' }, { pk: 'IDX#dealerPhone#+91', sk: 'CASE#c1' }, { pk: 'CASE#c1', sk: 'EVT#00000000' }, { pk: 'CASE#c1', sk: 'EVT#00000001' },
+    ]);
+    expect(send).toHaveBeenCalledTimes(3);
+
+    const stuck = jest.fn().mockResolvedValueOnce({ Items: [] }).mockResolvedValue({ UnprocessedItems: { tbl: [{ DeleteRequest: { Key: {} } }] } });
+    await expect(new DynamoCaseRepository({ send: stuck } as never, 'tbl').deleteCase('c1', 'u1', [])).rejects.toMatchObject({ code: 'EXTERNAL_API' });
+  });
+
+  test('S3 evidence erase deletes every version with governance bypass', async () => {
+    const send = jest.fn()
+      .mockResolvedValueOnce({ Versions: [{ Key: 'cases/c1/e1', VersionId: 'v1' }], DeleteMarkers: [{ Key: 'cases/c1/e2', VersionId: 'v2' }], NextKeyMarker: 'k' })
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ Versions: [] });
+    expect(await new S3EvidenceStore({ send } as never, 'b').deleteCase('c1')).toBe(2);
+    expect((send.mock.calls[0][0] as ListObjectVersionsCommand).input.Prefix).toBe('cases/c1/');
+    expect((send.mock.calls[1][0] as DeleteObjectsCommand).input).toMatchObject({ BypassGovernanceRetention: true, Delete: { Objects: [{ Key: 'cases/c1/e1', VersionId: 'v1' }, { Key: 'cases/c1/e2', VersionId: 'v2' }] } });
+    const failing = jest.fn().mockResolvedValueOnce({ Versions: [{ Key: 'k', VersionId: 'v' }] }).mockResolvedValueOnce({ Errors: [{ Code: 'AccessDenied' }] });
+    await expect(new S3EvidenceStore({ send: failing } as never, 'b').deleteCase('c1')).rejects.toMatchObject({ code: 'EXTERNAL_API' });
   });
 
   test('dynamo repo pages through the chain and indexes', async () => {

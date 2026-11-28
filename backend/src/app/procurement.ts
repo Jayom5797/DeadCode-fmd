@@ -4,6 +4,7 @@ import {
 import { Maps, PlaceCandidate, stateCodeFor } from '../adapters/maps';
 import { SpeechToText, Transcription } from '../adapters/speech';
 import { WebSearch } from '../adapters/webSearch';
+import { Telephony } from '../adapters/telephony';
 import { Messenger } from '../adapters/whatsapp';
 import { AppError } from '../errors';
 import {
@@ -11,6 +12,7 @@ import {
 } from '../interpretation/extractors';
 import { ContentPart, ExtractResult, StructuredLlm } from '../interpretation/llm';
 import { agreementHash, describePayment, renderAgreement } from '../planning/agreement';
+import { buildCallScript, callDisclosure } from '../planning/callScript';
 import { estimateFreight } from '../planning/freight';
 import { nextNegotiationAction, NegotiationAction } from '../planning/negotiation';
 import { checkOtp, generateOtp, generateToken, OTP_TTL_MS, otpHash, tokenHash } from '../planning/otp';
@@ -28,6 +30,7 @@ export interface Integrations {
   readonly maps: Maps;
   readonly messenger: Messenger;
   readonly speech: SpeechToText;
+  readonly telephony: Telephony;
 }
 
 export interface Limits {
@@ -342,6 +345,29 @@ export class ProcurementService {
     if (a.quote) events.push({ type: 'quote.recorded', quote: a.quote });
     if (a.missing.length) events.push({ type: 'quote.followup', dealerId, missing: [...a.missing], evidenceId: ev.evidence.evidenceId });
     return this.cases.dispatch(caseId, actor, events);
+  }
+
+  /**
+   * Places an AI call to one dealer. Buyer-initiated per dealer, allowed only when the mandate
+   * permits calls. The transcript comes back through ingestCallTranscript; the resulting quote stays
+   * "unconfirmed" until the dealer confirms it in writing.
+   */
+  async startCall(caseId: string, actor: Actor, dealerId: string, language: 'hi' | 'mr' | 'en'): Promise<CaseState> {
+    let state = await this.cases.get(caseId, actor);
+    const req = this.requireRequirement(state);
+    const dealer = state.dealers[dealerId];
+    if (!dealer) throw new AppError('NOT_FOUND', 'Unknown dealer', 'Add the dealer first');
+    state = await this.cases.dispatch(caseId, actor, [{ type: 'outreach.approved', dealerIds: [dealerId], channel: 'call' }]);
+    const script = buildCallScript(req, state.mandate!, language);
+    const disclosure = callDisclosure(state.buyer.businessName, language);
+    try {
+      const { callId } = await this.x.telephony.startCall({ toE164: dealer.phoneE164!, disclosure, script, callbackRef: `${caseId}:${dealerId}` });
+      const ev = await this.cases.storeTextEvidence(caseId, 'outboundMessage', `AI call to ${dealer.name} (${callId})`, `${disclosure}\n\n${script.items.map((i) => i.description).join('\n')}`, { dealerId });
+      return await this.cases.dispatch(caseId, actor, [ev, { type: 'outreach.sent', dealerId, channel: 'call', messageId: callId, evidenceId: ev.evidence.evidenceId }]);
+    } catch (e) {
+      const reason = e instanceof AppError ? `${e.message}. ${e.action}` : (e as Error).message;
+      return this.cases.dispatch(caseId, actor, [{ type: 'outreach.failed', dealerId, reason }]);
+    }
   }
 
   /** Sends a verbal quote back to the dealer for written confirmation. Buyer-initiated. */

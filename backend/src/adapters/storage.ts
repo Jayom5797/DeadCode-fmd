@@ -1,6 +1,6 @@
 import { ConditionalCheckFailedException, TransactionCanceledException } from '@aws-sdk/client-dynamodb';
-import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import { DynamoDBDocumentClient, PutCommand, QueryCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
+import { DeleteObjectsCommand, GetObjectCommand, ListObjectVersionsCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { BatchWriteCommand, DynamoDBDocumentClient, PutCommand, QueryCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
 import { LedgerEntry } from '@findmydeal/core';
 import { AppError } from '../errors';
 import { sha256Bytes } from '../session/caseService';
@@ -8,6 +8,9 @@ import { CaseRepository, EvidenceStore, IndexKind } from '../session/ports';
 
 /** DynamoDB TransactWriteItems limit. */
 const MAX_TX_ITEMS = 100;
+/** DynamoDB BatchWriteItem limit, and how often unprocessed items are retried. */
+const BATCH_WRITE_MAX = 25;
+const MAX_BATCH_RETRIES = 5;
 const seqKey = (seq: number): string => `EVT#${String(seq).padStart(8, '0')}`;
 
 /**
@@ -55,6 +58,30 @@ export class DynamoCaseRepository implements CaseRepository {
     }
   }
 
+  async deleteCase(caseId: string, ownerId: string, indexes: readonly { kind: IndexKind; key: string }[]): Promise<void> {
+    const keys: { pk: string; sk: string }[] = [
+      { pk: `OWNER#${ownerId}`, sk: `CASE#${caseId}` },
+      ...indexes.map((i) => ({ pk: `IDX#${i.kind}#${i.key}`, sk: `CASE#${caseId}` })),
+    ];
+    let ExclusiveStartKey: Record<string, unknown> | undefined;
+    do {
+      const r = await this.db.send(new QueryCommand({
+        TableName: this.table, KeyConditionExpression: 'pk = :pk', ExpressionAttributeValues: { ':pk': `CASE#${caseId}` },
+        ProjectionExpression: 'pk, sk', ExclusiveStartKey,
+      }));
+      keys.push(...(r.Items ?? []).map((i) => ({ pk: String(i.pk), sk: String(i.sk) })));
+      ExclusiveStartKey = r.LastEvaluatedKey;
+    } while (ExclusiveStartKey);
+    for (let i = 0; i < keys.length; i += BATCH_WRITE_MAX) {
+      let pending: Record<string, unknown>[] | undefined = keys.slice(i, i + BATCH_WRITE_MAX).map((Key) => ({ DeleteRequest: { Key } }));
+      for (let attempt = 0; pending?.length; attempt++) {
+        if (attempt >= MAX_BATCH_RETRIES) throw new AppError('EXTERNAL_API', 'Could not finish deleting the purchase', 'Try deleting again; nothing has been restored');
+        const r: { UnprocessedItems?: Record<string, Record<string, unknown>[]> } = await this.db.send(new BatchWriteCommand({ RequestItems: { [this.table]: pending as never } }));
+        pending = r.UnprocessedItems?.[this.table];
+      }
+    }
+  }
+
   async listCases(ownerId: string): Promise<{ caseId: string; openedAt: string }[]> {
     const r = await this.db.send(new QueryCommand({
       TableName: this.table, KeyConditionExpression: 'pk = :pk', ExpressionAttributeValues: { ':pk': `OWNER#${ownerId}` }, ScanIndexForward: false, Limit: 100,
@@ -95,6 +122,24 @@ export class S3EvidenceStore implements EvidenceStore {
     if (!r.Body) throw new AppError('NOT_FOUND', 'Evidence content missing', 'Report this case', { s3Key });
     return r.Body.transformToByteArray();
   }
+
+  async deleteCase(caseId: string): Promise<number> {
+    let deleted = 0;
+    let KeyMarker: string | undefined;
+    let VersionIdMarker: string | undefined;
+    do {
+      const page = await this.s3.send(new ListObjectVersionsCommand({ Bucket: this.bucket, Prefix: `cases/${caseId}/`, KeyMarker, VersionIdMarker }));
+      const objects = [...(page.Versions ?? []), ...(page.DeleteMarkers ?? [])].map((v) => ({ Key: v.Key!, VersionId: v.VersionId }));
+      if (objects.length) {
+        const r = await this.s3.send(new DeleteObjectsCommand({ Bucket: this.bucket, BypassGovernanceRetention: true, Delete: { Objects: objects, Quiet: true } }));
+        if (r.Errors?.length) throw new AppError('EXTERNAL_API', `${r.Errors.length} evidence files could not be deleted`, 'Try deleting again', { first: r.Errors[0].Code });
+        deleted += objects.length;
+      }
+      KeyMarker = page.NextKeyMarker;
+      VersionIdMarker = page.NextVersionIdMarker;
+    } while (KeyMarker || VersionIdMarker);
+    return deleted;
+  }
 }
 
 // ---------- In-memory implementations (tests and local runs) ----------
@@ -115,6 +160,15 @@ export class MemoryCaseRepository implements CaseRepository {
 
   async listCases(ownerId: string): Promise<{ caseId: string; openedAt: string }[]> { return this.owners.get(ownerId) ?? []; }
 
+  async deleteCase(caseId: string, ownerId: string, indexes: readonly { kind: IndexKind; key: string }[]): Promise<void> {
+    this.chains.delete(caseId);
+    this.owners.set(ownerId, (this.owners.get(ownerId) ?? []).filter((c) => c.caseId !== caseId));
+    for (const i of indexes) {
+      const k = `${i.kind}#${i.key}`;
+      this.indexes.set(k, (this.indexes.get(k) ?? []).filter((x) => x.caseId !== caseId));
+    }
+  }
+
   async putIndex(kind: IndexKind, key: string, caseId: string, ref: string): Promise<void> {
     const k = `${kind}#${key}`;
     this.indexes.set(k, [...(this.indexes.get(k) ?? []).filter((x) => x.caseId !== caseId), { caseId, ref }]);
@@ -134,5 +188,10 @@ export class MemoryEvidenceStore implements EvidenceStore {
     const b = this.objects.get(s3Key);
     if (!b) throw new AppError('NOT_FOUND', 'Evidence content missing', 'Report this case', { s3Key });
     return b;
+  }
+  async deleteCase(caseId: string): Promise<number> {
+    const keys = [...this.objects.keys()].filter((k) => k.startsWith(`cases/${caseId}/`));
+    keys.forEach((k) => this.objects.delete(k));
+    return keys.length;
   }
 }

@@ -39,6 +39,10 @@ export function createRouter(svc: ProcurementService, cases: CaseService) {
     return { entries: chain, verification: await verifyChain(chain) };
   });
   add('GET', '/cases/{caseId}/evidence/{evidenceId}', ({ actor, params }) => svc.evidence(params.caseId, actor, params.evidenceId));
+  add('DELETE', '/cases/{caseId}', ({ actor, params, body }) => {
+    parse(z.object({ confirm: z.literal('DELETE') }), body);
+    return cases.erase(params.caseId, actor);
+  });
   add('POST', '/cases/{caseId}/cancel', ({ actor, params, body }) => svc.cancel(params.caseId, actor, parse(z.object({ reason: z.string().min(1).max(500) }), body).reason));
 
   // Phase 1
@@ -107,6 +111,8 @@ export function createRouter(svc: ProcurementService, cases: CaseService) {
   // Phase 4
   add('POST', '/cases/{caseId}/dealers/{dealerId}/calls', ({ actor, params, body }) =>
     svc.ingestCallTranscript(params.caseId, actor, params.dealerId, parse(z.object({ transcript: z.string().min(20).max(20000) }), body).transcript));
+  add('POST', '/cases/{caseId}/dealers/{dealerId}/call', ({ actor, params, body }) =>
+    svc.startCall(params.caseId, actor, params.dealerId, parse(z.object({ language: z.enum(['hi', 'mr', 'en']) }), body).language));
   add('POST', '/cases/{caseId}/dealers/{dealerId}/confirmation', ({ actor, params }) => svc.requestConfirmation(params.caseId, actor, params.dealerId));
   add('GET', '/cases/{caseId}/dealers/{dealerId}/negotiation', ({ actor, params }) => svc.negotiationPlan(params.caseId, actor, params.dealerId));
   add('POST', '/cases/{caseId}/dealers/{dealerId}/counter', ({ actor, params }) => svc.sendCounterOffer(params.caseId, actor, params.dealerId));
