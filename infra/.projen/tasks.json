@@ -314,7 +314,6 @@
           "execArgs": [
             "npm",
             "update",
-            "@findmydeal/backend",
             "@stylistic/eslint-plugin",
             "@types/jest",
             "@types/node",
@@ -338,6 +337,7 @@
             "@aws-sdk/client-s3",
             "@aws-sdk/client-ssm",
             "@aws-sdk/client-sts",
+            "@findmydeal/backend",
             "aws-cdk-lib",
             "cdk-iam-floyd",
             "constructs",

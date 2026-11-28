@@ -1,11 +1,6 @@
 {
   "dependencies": [
     {
-      "name": "@findmydeal/backend",
-      "version": "file:../backend",
-      "type": "build"
-    },
-    {
       "name": "@stylistic/eslint-plugin",
       "version": "^2",
       "type": "build"
@@ -109,6 +104,11 @@
     {
       "name": "@aws-sdk/client-sts",
       "version": "^3",
+      "type": "runtime"
+    },
+    {
+      "name": "@findmydeal/backend",
+      "version": "file:../backend",
       "type": "runtime"
     },
     {

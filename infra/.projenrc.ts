@@ -22,12 +22,10 @@ const project = new awscdk.AwsCdkTypeScriptApp({
     `@aws-sdk/client-s3@${AWS_SDK_VERSION}`,
     `@aws-sdk/client-ssm@${AWS_SDK_VERSION}`,
     `@aws-sdk/client-sts@${AWS_SDK_VERSION}`,
-  ],
-  devDeps: [
     // Lambda handler code, bundled by NodejsFunction (esbuild, local, no Docker).
     '@findmydeal/backend@file:../backend',
-    'esbuild',
   ],
+  devDeps: ['esbuild'],
   eslintOptions: { dirs: ['src'], devdirs: ['test', 'build-tools', 'projenrc'] },
   jestOptions: { jestConfig: { testTimeout: 120_000 } },
 });
