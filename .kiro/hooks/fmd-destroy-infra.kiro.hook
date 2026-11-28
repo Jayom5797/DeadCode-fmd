@@ -1,0 +1,13 @@
+{
+  "enabled": true,
+  "name": "FindMyDeal: Destroy all AWS infrastructure",
+  "description": "One click: preview every AWS resource FindMyDeal created, confirm, then delete all of it and verify nothing is left.",
+  "version": "1",
+  "when": {
+    "type": "userTriggered"
+  },
+  "then": {
+    "type": "askAgent",
+    "prompt": "Destroy all FindMyDeal AWS infrastructure, following docs/OPERATIONS.md.\n1. In d:\\FindMyDeal\\infra run: npx projen fmd:destroy --dry-run\n2. Show me the full list of what will be deleted, grouped by region.\n3. Ask me to reply exactly 'destroy' to proceed. Do not continue on any other reply.\n4. After I reply 'destroy', run: npx projen fmd:destroy --confirm FindMyDeal\n5. Then run: npx projen fmd:status\n6. Report what was deleted and anything that remains. Do not delete anything outside these commands."
+  }
+}

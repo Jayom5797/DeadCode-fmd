@@ -27,8 +27,9 @@ Each phase ends with a demo-able increment and a written exit check.
 - Git repo, monorepo layout, projen CDK app (TypeScript), CI checks (lint, typecheck, tests).
 - Shared Zod schemas for request, specification, quote, claim, ledger entry.
 - Deterministic domain core: landed cost, GST (intra/inter-state), spec match, offer scoring. Ported from the prototype and unit-tested.
-- Base AWS stack in ap-south-1: S3 (Object Lock), DynamoDB, KMS, budget alarm.
-- **Exit:** `npx projen test` passes; `cdk synth` succeeds; domain tests reproduce the prototype numbers.
+- Base AWS stack in ap-south-1: S3 (GOVERNANCE Object Lock), DynamoDB, budget alarm.
+- One-click full destroy: `fmd:status`, `fmd:destroy`, Kiro hook button, tests that forbid retained resources (see `OPERATIONS.md`). **Done.**
+- **Exit:** `npx projen build` passes; a deploy then `fmd:destroy` leaves zero tagged resources; domain tests reproduce the prototype numbers.
 
 ### Phase 1: Voice and requirement capture
 - React (Vite, TypeScript) frontend, mobile-first, ported from the prototype design.

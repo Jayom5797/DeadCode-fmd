@@ -9,7 +9,7 @@
 | API | API Gateway (HTTP + WebSocket) and Lambda (`NodejsFunction`, Node.js 22) | Serverless, pay per use |
 | Workflow | AWS Step Functions (standard) | Purchases wait hours for supplier replies |
 | Data | DynamoDB (single table) | Serverless, per-purchase access pattern |
-| Evidence | S3 with Object Lock (compliance mode) + SHA-256 hash chain | Tamper-evident ledger |
+| Evidence | S3 with Object Lock (GOVERNANCE mode, 1-day retention in dev/demo) + SHA-256 hash chain | Tamper-evident ledger that `fmd:destroy` can still delete. COMPLIANCE mode only for a real production stage. |
 | Validation | Zod schemas shared by frontend and backend | Workspace tech steering |
 | Speech to text | Amazon Transcribe streaming (hi-IN, en-IN) | Benchmark Marathi and Hinglish before locking |
 | Speech output | Amazon Polly (Hindi and Indian English voices) | |
@@ -42,6 +42,7 @@ The workspace `structure.md` layering applies, mapped to this product. Dependenc
 - No money moves without a separate buyer action on Paytm.
 - Every extracted value carries its source (evidence id) and status: confirmed, needs confirmation, missing.
 - All defaults (GST rate, scoring weights, timeouts) are explicit constants in code.
+- All AWS resources are CDK-managed, tagged `Project=FindMyDeal`, never retained on delete, and never always-on billed. See `OPERATIONS.md`.
 
 ## Steering conflicts and resolution
 
@@ -69,6 +70,8 @@ Recommendation: rewrite `product.md`, `tech.md` and `structure.md` for FindMyDea
   src/main.ts
   src/stacks/
   src/constructs/<Construct>.ts + <construct>/handler/
+  src/config.ts   project tag, stack prefix, account/region
+  src/ops/        fmd:status and fmd:destroy tooling
   src/domain/     deterministic planning layer (pure TypeScript)
   src/schemas/    Zod schemas shared with the frontend
   test/
