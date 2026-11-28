@@ -1,0 +1,25 @@
+import { LedgerEntry } from '@findmydeal/core';
+
+/** Persistence for case ledgers and lookup indexes. Implementations: DynamoCaseRepository, MemoryCaseRepository. */
+export interface CaseRepository {
+  loadChain(caseId: string): Promise<LedgerEntry[]>;
+  /** Appends entries atomically. Must fail with CONFLICT if any seq already exists. */
+  appendEntries(caseId: string, ownerId: string, entries: readonly LedgerEntry[]): Promise<void>;
+  listCases(ownerId: string): Promise<{ caseId: string; openedAt: string }[]>;
+  putIndex(kind: IndexKind, key: string, caseId: string, ref: string): Promise<void>;
+  findIndex(kind: IndexKind, key: string): Promise<{ caseId: string; ref: string }[]>;
+}
+
+/** dealerPhone: E.164 -> (case, dealerId). agreementToken: sha256(token) -> (case, agreementId). */
+export type IndexKind = 'dealerPhone' | 'agreementToken';
+
+export interface EvidenceStore {
+  put(caseId: string, evidenceId: string, body: Uint8Array, mimeType: string): Promise<{ s3Key: string; sha256: string }>;
+  get(s3Key: string): Promise<Uint8Array>;
+}
+
+export interface Clock { now(): string }
+export interface IdGenerator { id(prefix: string): string }
+
+export const systemClock: Clock = { now: () => new Date().toISOString() };
+export const randomIds: IdGenerator = { id: (prefix) => `${prefix}_${globalThis.crypto.randomUUID().replace(/-/g, '').slice(0, 20)}` };

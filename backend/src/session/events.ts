@@ -1,0 +1,133 @@
+import { Claim, Dealer as CoreDealer, Id, PaiseAmount, PaymentTerms, Quote, StateCode, Unit } from '@findmydeal/core';
+import { z } from 'zod';
+
+/**
+ * Every change to a case is one event. Events are stored as hash-chained ledger entries
+ * (core/ledger.ts); case state is the fold of its events (caseState.ts). Nothing else
+ * mutates a case.
+ */
+
+export const EvidenceKind = z.enum([
+  'transcript', 'upload', 'webSource', 'buyerAnswer', 'dealerMessage', 'callTranscript', 'outboundMessage', 'agreement', 'acceptance',
+]);
+
+export const Evidence = z.object({
+  evidenceId: Id,
+  kind: EvidenceKind,
+  title: z.string().min(1),
+  /** S3 key in the evidence bucket, when content is stored. */
+  s3Key: z.string().optional(),
+  url: z.url().optional(),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  mimeType: z.string().optional(),
+  /** Set for dealer messages, call transcripts and messages sent to a dealer. */
+  dealerId: Id.optional(),
+  at: z.iso.datetime(),
+});
+
+export const ExtractedItem = z.object({
+  lineId: Id,
+  itemName: z.string().min(1),
+  searchQuery: z.string().min(1),
+  /** Verbatim words from the transcript that mention the item. */
+  quote: z.string().min(1),
+  quantity: z.object({ value: z.number().int().positive(), unit: Unit, quote: z.string().min(1) }).nullable(),
+  usage: z.object({ text: z.string().min(1), unitsCount: z.number().int().positive().nullable(), quote: z.string().min(1) }).nullable(),
+});
+
+export const ChecklistSpec = z.object({
+  key: z.string().regex(/^[a-z][a-zA-Z0-9]*$/),
+  label: z.string().min(1),
+  whyItMatters: z.string().min(1),
+  options: z.array(z.string().min(1)).max(12),
+  sourceIds: z.array(Id).min(1),
+});
+
+export const BuyerProfile = z.object({
+  businessName: z.string().min(1).max(120),
+  stateCode: StateCode,
+  city: z.string().min(1).max(80),
+  location: z.object({ lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180) }).nullable(),
+});
+
+export const CaseDealer = CoreDealer.extend({
+  phoneE164: z.string().regex(/^\+[1-9]\d{7,14}$/).nullable(),
+  address: z.string().nullable(),
+  source: z.enum(['googlePlaces', 'buyer']),
+  sourceRef: z.string().nullable(),
+  location: z.object({ lat: z.number(), lng: z.number() }).nullable(),
+});
+
+export const LineMandate = z.object({ targetPaise: PaiseAmount, walkAwayPaise: PaiseAmount }).refine((m) => m.targetPaise <= m.walkAwayPaise, 'target must not exceed walk-away');
+
+export const Mandate = z.object({
+  lines: z.record(Id, LineMandate),
+  maxDeliveryDays: z.number().int().positive().nullable(),
+  allowCalls: z.boolean(),
+  /** Buyer's own transporter rate for freight estimates; null = no estimates, ask dealers. */
+  freightRatePaisePerKm: PaiseAmount.nullable(),
+});
+
+const e = <T extends string, S extends z.ZodRawShape>(type: T, shape: S) => z.object({ type: z.literal(type), ...shape });
+
+export const CaseEvent = z.discriminatedUnion('type', [
+  e('case.opened', { ownerId: Id, buyer: BuyerProfile }),
+  e('evidence.added', { evidence: Evidence }),
+  e('request.captured', { transcript: z.string().min(1).max(4000), language: z.string().min(2).max(16), evidenceId: Id }),
+  e('items.extracted', { items: z.array(ExtractedItem).min(1), evidenceIds: z.array(Id).min(1) }),
+  e('checklist.researched', { lineId: Id, specs: z.array(ChecklistSpec).min(1), hsn: z.object({ code: z.string().regex(/^\d{4,8}$/), sourceIds: z.array(Id).min(1) }).nullable() }),
+  e('observation.added', { lineId: Id, key: z.string().min(1), value: z.string().min(1), sourceId: Id }),
+  e('item.updated', {
+    lineId: Id,
+    quantity: z.number().int().positive().optional(),
+    unit: Unit.optional(),
+    hsnCode: z.string().regex(/^\d{4,8}$/).optional(),
+    sourceId: Id,
+  }),
+  /** label is required when the buyer adds a spec that research did not list. */
+  e('spec.confirmed', { lineId: Id, key: z.string().regex(/^[a-z][a-zA-Z0-9]*$/), label: z.string().min(1).optional(), value: z.string().min(1), sourceId: Id }),
+  e('requirement.confirmed', { requiredWithinDays: z.number().int().positive().nullable() }),
+  e('dealer.added', { dealer: CaseDealer }),
+  e('dealer.removed', { dealerId: Id }),
+  e('mandate.set', { mandate: Mandate }),
+  e('outreach.approved', { dealerIds: z.array(Id).min(1), channel: z.enum(['whatsapp', 'call']) }),
+  e('outreach.sent', { dealerId: Id, channel: z.enum(['whatsapp', 'call']), messageId: z.string().min(1), evidenceId: Id }),
+  e('outreach.failed', { dealerId: Id, reason: z.string().min(1) }),
+  e('dealer.replied', { dealerId: Id, evidenceId: Id }),
+  e('quote.recorded', { quote: Quote }),
+  e('quote.followup', { dealerId: Id, missing: z.array(z.string().min(1)).min(1), evidenceId: Id }),
+  e('claims.recorded', { claims: z.array(Claim).min(1) }),
+  /** Verbal quote sent back to the dealer; reply "CONFIRM <code>" makes it a written quote. */
+  e('confirmation.requested', { dealerId: Id, quoteId: Id, code: z.string().regex(/^\d{4}$/), evidenceId: Id }),
+  e('counter.sent', { dealerId: Id, round: z.number().int().positive(), prices: z.record(Id, PaiseAmount), evidenceId: Id }),
+  e('followup.sent', { dealerId: Id, evidenceId: Id }),
+  e('payee.recorded', { dealerId: Id, upiId: z.string().min(3), evidenceId: Id }),
+  e('claim.resolved', { claimId: Id }),
+  e('offer.selected', { quoteId: Id }),
+  e('deal.approved', { quoteId: Id, totalPaise: PaiseAmount, ledgerHeadHash: z.string().regex(/^[0-9a-f]{64}$/) }),
+  e('agreement.issued', { agreementId: Id, quoteId: Id, sha256: z.string().regex(/^[0-9a-f]{64}$/), tokenHash: z.string().regex(/^[0-9a-f]{64}$/), evidenceId: Id }),
+  e('agreement.otpissued', { otpHash: z.string().regex(/^[0-9a-f]{64}$/), expiresAt: z.iso.datetime() }),
+  e('agreement.otpfailed', {}),
+  e('agreement.accepted', { evidenceId: Id }),
+  e('payment.linkcreated', { upiLink: z.string().startsWith('upi://pay?'), amountPaise: PaiseAmount, payeeUpiId: z.string().min(3) }),
+  e('llm.used', { purpose: z.string().min(1), inputTokens: z.number().int().nonnegative(), outputTokens: z.number().int().nonnegative() }),
+  e('case.cancelled', { reason: z.string().min(1).max(500) }),
+]);
+
+export type Evidence = z.infer<typeof Evidence>;
+export type ExtractedItem = z.infer<typeof ExtractedItem>;
+export type ChecklistSpec = z.infer<typeof ChecklistSpec>;
+export type BuyerProfile = z.infer<typeof BuyerProfile>;
+export type CaseDealer = z.infer<typeof CaseDealer>;
+export type Mandate = z.infer<typeof Mandate>;
+export type CaseEvent = z.infer<typeof CaseEvent>;
+export type CaseEventType = CaseEvent['type'];
+export type PaymentTermsT = z.infer<typeof PaymentTerms>;
+
+/** Who caused an event. Dealers act only through public agreement links or inbound messages. */
+export const Actor = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('buyer'), userId: Id }),
+  z.object({ kind: z.literal('dealer'), dealerId: Id }),
+  z.object({ kind: z.literal('system'), component: z.string().min(1) }),
+]);
+export type Actor = z.infer<typeof Actor>;

@@ -1,0 +1,171 @@
+import { Unit, verifyChain } from '@findmydeal/core';
+import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyResultV2 } from 'aws-lambda';
+import { z } from 'zod';
+import { ProcurementService } from '../app/procurement';
+import { AppError } from '../errors';
+import { CaseService } from '../session/caseService';
+import { Actor, BuyerProfile, Mandate } from '../session/events';
+
+type Event = APIGatewayProxyEventV2WithJWTAuthorizer;
+type Handler = (ctx: Ctx) => Promise<unknown>;
+interface Ctx { readonly params: Record<string, string>; readonly body: unknown; readonly actor: Actor; readonly event: Event }
+interface Route { readonly method: string; readonly pattern: RegExp; readonly keys: string[]; readonly handler: Handler; readonly isPublic: boolean }
+
+/** Largest JSON body accepted (base64 uploads included). API Gateway caps payloads at 10 MB; Lambda at 6 MB. */
+export const MAX_BODY_BYTES = 5_900_000;
+
+const b64 = z.string().regex(/^[A-Za-z0-9+/]+={0,2}$/).max(MAX_BODY_BYTES);
+const decode = (s: string): Uint8Array => new Uint8Array(Buffer.from(s, 'base64'));
+const parse = <T>(schema: z.ZodType<T>, v: unknown): T => {
+  const r = schema.safeParse(v);
+  if (!r.success) throw new AppError('VALIDATION', 'Request is invalid', 'Correct the highlighted fields', { issues: r.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })) });
+  return r.data;
+};
+
+export function createRouter(svc: ProcurementService, cases: CaseService) {
+  const routes: Route[] = [];
+  const add = (method: string, path: string, handler: Handler, isPublic = false): void => {
+    const keys: string[] = [];
+    const pattern = new RegExp(`^${path.replace(/\{(\w+)\}/g, (_m, k: string) => { keys.push(k); return '([^/]+)'; })}$`);
+    routes.push({ method, pattern, keys, handler, isPublic });
+  };
+
+  // Case
+  add('POST', '/cases', ({ actor, body }) => svc.open(actor, parse(BuyerProfile, body)));
+  add('GET', '/cases', ({ actor }) => cases.list(buyerId(actor)));
+  add('GET', '/cases/{caseId}', ({ actor, params }) => svc.view(params.caseId, actor));
+  add('GET', '/cases/{caseId}/ledger', async ({ actor, params }) => {
+    const chain = await cases.chain(params.caseId, actor);
+    return { entries: chain, verification: await verifyChain(chain) };
+  });
+  add('POST', '/cases/{caseId}/cancel', ({ actor, params, body }) => svc.cancel(params.caseId, actor, parse(z.object({ reason: z.string().min(1).max(500) }), body).reason));
+
+  // Phase 1
+  add('POST', '/speech', ({ body }) => {
+    const b = parse(z.object({ audioBase64: b64, mimeType: z.string().regex(/^audio\/[\w.+-]+(;.*)?$/), languageCode: z.string().nullable() }), body);
+    return svc.transcribe(decode(b.audioBase64), b.mimeType, b.languageCode);
+  });
+  add('POST', '/cases/{caseId}/request', ({ actor, params, body }) => {
+    const b = parse(z.object({ transcript: z.string().min(1).max(4000), language: z.string().min(2).max(16) }), body);
+    return svc.captureRequest(params.caseId, actor, b.transcript, b.language);
+  });
+  add('POST', '/cases/{caseId}/lines/{lineId}/research', ({ actor, params }) => svc.researchLine(params.caseId, actor, params.lineId));
+  add('POST', '/cases/{caseId}/uploads', ({ actor, params, body }) => {
+    const b = parse(z.object({ fileBase64: b64, mimeType: z.string(), kind: z.enum(['bill', 'photo']), filename: z.string().min(1).max(200) }), body);
+    return svc.addUpload(params.caseId, actor, decode(b.fileBase64), b.mimeType, b.kind, b.filename);
+  });
+  add('POST', '/cases/{caseId}/lines/{lineId}/answers', ({ actor, params, body }) => {
+    const b = parse(z.object({ key: z.string().regex(/^[a-z][a-zA-Z0-9]*$/), value: z.string().min(1).max(200), label: z.string().min(1).max(80).optional() }), body);
+    return svc.answerSpec(params.caseId, actor, params.lineId, b.key, b.value, b.label);
+  });
+  add('POST', '/cases/{caseId}/lines/{lineId}/confirm', ({ actor, params, body }) => {
+    const b = parse(z.object({ key: z.string().min(1), value: z.string().min(1).max(200), sourceId: z.string().min(1) }), body);
+    return svc.confirmObserved(params.caseId, actor, params.lineId, b.key, b.value, b.sourceId);
+  });
+  add('POST', '/cases/{caseId}/lines/{lineId}/quantity', ({ actor, params, body }) => {
+    const b = parse(z.object({ total: z.number().int().positive().optional(), perUsageUnit: z.number().int().positive().optional(), unit: Unit }), body);
+    return svc.setQuantity(params.caseId, actor, params.lineId, { total: b.total, perUsageUnit: b.perUsageUnit }, b.unit);
+  });
+  add('POST', '/cases/{caseId}/lines/{lineId}/hsn', ({ actor, params, body }) =>
+    svc.setHsn(params.caseId, actor, params.lineId, parse(z.object({ hsnCode: z.string().regex(/^\d{4,8}$/) }), body).hsnCode));
+  add('POST', '/cases/{caseId}/requirement/confirm', ({ actor, params, body }) =>
+    svc.confirmRequirement(params.caseId, actor, parse(z.object({ requiredWithinDays: z.number().int().positive().max(365).nullable() }), body).requiredWithinDays));
+
+  // Phase 2
+  add('POST', '/cases/{caseId}/dealers/search', ({ actor, params, body }) => {
+    const b = parse(z.object({ radiusKm: z.number().positive().max(50), query: z.string().max(200).optional() }), body);
+    return svc.searchDealers(params.caseId, actor, b.radiusKm, b.query);
+  });
+  add('POST', '/cases/{caseId}/dealers', ({ actor, params, body }) => svc.addDealer(params.caseId, actor, parse(z.object({
+    name: z.string().min(1).max(120),
+    city: z.string().min(1).max(80),
+    stateCode: z.string().regex(/^\d{2}$/).nullable(),
+    stateName: z.string().nullable().optional(),
+    phoneE164: z.string().regex(/^\+[1-9]\d{7,14}$/).nullable(),
+    address: z.string().max(300).nullable(),
+    source: z.enum(['googlePlaces', 'buyer']),
+    sourceRef: z.string().max(300).nullable(),
+    location: z.object({ lat: z.number(), lng: z.number() }).nullable(),
+  }), body)));
+  add('DELETE', '/cases/{caseId}/dealers/{dealerId}', ({ actor, params }) => svc.removeDealer(params.caseId, actor, params.dealerId));
+  add('PUT', '/cases/{caseId}/mandate', ({ actor, params, body }) => svc.setMandate(params.caseId, actor, parse(Mandate, body)));
+
+  // Phase 3
+  add('GET', '/cases/{caseId}/outreach/preview', ({ actor, params }) => svc.previewOutreach(params.caseId, actor));
+  add('POST', '/cases/{caseId}/outreach/approve', ({ actor, params, body }) =>
+    svc.approveOutreach(params.caseId, actor, parse(z.object({ dealerIds: z.array(z.string().min(1)).min(1).max(20) }), body).dealerIds));
+  add('POST', '/cases/{caseId}/dealers/{dealerId}/messages', ({ actor, params, body }) => {
+    const b = parse(z.object({
+      text: z.string().max(8000).nullable(),
+      attachment: z.object({ fileBase64: b64, mimeType: z.string(), filename: z.string().min(1).max(200) }).nullable(),
+    }), body);
+    return svc.ingestDealerMessage(params.caseId, actor, params.dealerId, b.text, b.attachment ? { body: decode(b.attachment.fileBase64), mimeType: b.attachment.mimeType, filename: b.attachment.filename } : undefined);
+  });
+  add('POST', '/cases/{caseId}/dealers/{dealerId}/followup', ({ actor, params }) => svc.sendFollowup(params.caseId, actor, params.dealerId));
+
+  // Phase 4
+  add('POST', '/cases/{caseId}/dealers/{dealerId}/calls', ({ actor, params, body }) =>
+    svc.ingestCallTranscript(params.caseId, actor, params.dealerId, parse(z.object({ transcript: z.string().min(20).max(20000) }), body).transcript));
+  add('POST', '/cases/{caseId}/dealers/{dealerId}/confirmation', ({ actor, params }) => svc.requestConfirmation(params.caseId, actor, params.dealerId));
+  add('GET', '/cases/{caseId}/dealers/{dealerId}/negotiation', ({ actor, params }) => svc.negotiationPlan(params.caseId, actor, params.dealerId));
+  add('POST', '/cases/{caseId}/dealers/{dealerId}/counter', ({ actor, params }) => svc.sendCounterOffer(params.caseId, actor, params.dealerId));
+
+  // Phase 5
+  add('POST', '/cases/{caseId}/claims/{claimId}/resolve', ({ actor, params }) => svc.resolveClaim(params.caseId, actor, params.claimId));
+  add('POST', '/cases/{caseId}/select', ({ actor, params, body }) => svc.selectOffer(params.caseId, actor, parse(z.object({ quoteId: z.string().min(1) }), body).quoteId));
+  add('POST', '/cases/{caseId}/approve', ({ actor, params, body }) => svc.approveDeal(params.caseId, actor, parse(z.object({ quoteId: z.string().min(1) }), body).quoteId));
+  add('POST', '/cases/{caseId}/agreement', ({ actor, params, body }) => svc.issueAgreement(params.caseId, actor, parse(z.object({ send: z.boolean() }), body).send));
+  add('POST', '/cases/{caseId}/payment', ({ actor, params }) => svc.createAdvancePaymentLink(params.caseId, actor));
+
+  // Public (dealer) routes: token in path, no sign-in
+  add('GET', '/public/agreements/{token}', ({ params }) => svc.publicAgreement(params.token), true);
+  add('POST', '/public/agreements/{token}/otp', ({ params }) => svc.requestAcceptanceOtp(params.token), true);
+  add('POST', '/public/agreements/{token}/accept', ({ params, body, event }) => svc.acceptAgreement(params.token, parse(z.object({ otp: z.string().regex(/^\d{6}$/) }), body).otp, {
+    ip: event.requestContext.http.sourceIp, userAgent: event.requestContext.http.userAgent ?? '',
+  }), true);
+
+  return async function handle(event: Event): Promise<APIGatewayProxyResultV2> {
+    const method = event.requestContext.http.method;
+    const path = event.rawPath;
+    try {
+      const route = routes.find((r) => r.method === method && r.pattern.test(path));
+      if (!route) throw new AppError('NOT_FOUND', `No route ${method} ${path}`, 'Check the URL');
+      const m = route.pattern.exec(path)!;
+      const params = Object.fromEntries(route.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
+      const actor: Actor = route.isPublic ? { kind: 'system', component: 'public' } : buyerFrom(event);
+      const raw = event.body ? (event.isBase64Encoded ? Buffer.from(event.body, 'base64').toString('utf8') : event.body) : undefined;
+      if (raw && raw.length > MAX_BODY_BYTES) throw new AppError('VALIDATION', 'Request body too large', 'Use a smaller file');
+      let body: unknown;
+      try { body = raw ? JSON.parse(raw) : undefined; } catch { throw new AppError('VALIDATION', 'Body is not valid JSON', 'Send JSON'); }
+      return json(200, await route.handler({ params, body, actor, event }));
+    } catch (e) {
+      if (e instanceof AppError) return json(e.httpStatus, { error: { code: e.code, message: e.message, action: e.action, details: e.details } });
+      if (e instanceof z.ZodError) return json(400, { error: { code: 'VALIDATION', message: 'Invalid data', action: 'Correct the input', details: { issues: e.issues } } });
+      if (e instanceof Error && e.name === 'DomainError') {
+        const de = e as Error & { code: string; details: unknown };
+        return json(422, { error: { code: de.code, message: de.message, action: 'Review the values shown and correct them', details: de.details } });
+      }
+      console.error(JSON.stringify({ level: 'error', msg: 'unhandled', method, path, error: (e as Error).message, stack: (e as Error).stack }));
+      return json(500, { error: { code: 'INTERNAL', message: 'Something went wrong on our side', action: 'Try again; if it repeats, report the time of the error' } });
+    }
+  };
+}
+
+function buyerFrom(event: Event): Actor {
+  const sub = event.requestContext.authorizer?.jwt?.claims?.sub;
+  if (typeof sub !== 'string' || !sub) throw new AppError('FORBIDDEN', 'Not signed in', 'Sign in again');
+  return { kind: 'buyer', userId: sub };
+}
+
+function buyerId(actor: Actor): string {
+  if (actor.kind !== 'buyer') throw new AppError('FORBIDDEN', 'Not signed in', 'Sign in again');
+  return actor.userId;
+}
+
+function json(statusCode: number, body: unknown): APIGatewayProxyResultV2 {
+  return {
+    statusCode,
+    headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' },
+    body: JSON.stringify(body),
+  };
+}

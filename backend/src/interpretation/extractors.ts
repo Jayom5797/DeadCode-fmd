@@ -1,0 +1,245 @@
+import { Unit } from '@findmydeal/core';
+import { z } from 'zod';
+import { isGrounded, numberAppearsIn, numbersIn } from './grounding';
+import { ContentPart, ExtractResult, StructuredLlm } from './llm';
+
+const COMMON_RULES = [
+  'You extract structured data for a procurement assistant used by Indian small businesses.',
+  'Input may be Hindi, Marathi, English or mixed (Hinglish), in Devanagari or Latin script.',
+  'Never invent, assume or compute values. If something is not stated, use null.',
+  'Every "quote" field must be copied verbatim from the input text, in its original script.',
+  'Numbers must be exactly as they appear in the quoted text; do not multiply, convert or estimate.',
+].join('\n');
+
+// ---------- Buyer request ----------
+
+export const RequestExtraction = z.object({
+  items: z.array(z.object({
+    itemName: z.string().min(1).describe('Short English name of the item to buy, e.g. "door hinge"'),
+    searchQuery: z.string().min(1).describe('English web search phrase to research this item\'s specifications'),
+    quote: z.string().min(1).describe('Verbatim words from the transcript naming the item'),
+    quantity: z.object({ value: z.number().int().positive(), unit: Unit, quote: z.string().min(1) }).nullable()
+      .describe('Quantity of THIS item only if explicitly stated for it; null otherwise'),
+    usage: z.object({
+      text: z.string().min(1).describe('What the item is for, in English'),
+      unitsCount: z.number().int().positive().nullable().describe('Count of the things it is for, e.g. 100 for "100 doors"'),
+      quote: z.string().min(1),
+    }).nullable(),
+  })).max(10),
+  unclear: z.array(z.string()).describe('Parts of the request that could not be understood'),
+});
+export type RequestExtraction = z.infer<typeof RequestExtraction>;
+
+export function verifyRequest(transcript: string) {
+  return (r: RequestExtraction): string[] => {
+    const p: string[] = [];
+    r.items.forEach((it, i) => {
+      if (!isGrounded(it.quote, transcript)) p.push(`items.${i}.quote is not verbatim from the transcript`);
+      if (it.quantity && !isGrounded(it.quantity.quote, transcript)) p.push(`items.${i}.quantity.quote is not verbatim`);
+      if (it.quantity && !numberAppearsIn(it.quantity.value, it.quantity.quote)) p.push(`items.${i}.quantity.value does not appear in its quote`);
+      if (it.usage && !isGrounded(it.usage.quote, transcript)) p.push(`items.${i}.usage.quote is not verbatim`);
+      if (it.usage?.unitsCount && !numberAppearsIn(it.usage.unitsCount, it.usage.quote)) p.push(`items.${i}.usage.unitsCount does not appear in its quote`);
+    });
+    return p;
+  };
+}
+
+export function extractRequest(llm: StructuredLlm, transcript: string): Promise<ExtractResult<RequestExtraction>> {
+  return llm.extract({
+    purpose: 'request extraction',
+    schema: RequestExtraction,
+    toolName: 'record_request',
+    toolDescription: 'Record the items the buyer wants to purchase',
+    system: `${COMMON_RULES}\nList each distinct item to purchase. A count of doors, windows etc. is usage, not the item quantity.`,
+    content: [{ text: `Buyer transcript:\n"""${transcript}"""` }],
+    maxTokens: 1500,
+    verify: verifyRequest(transcript),
+  });
+}
+
+// ---------- Spec research ----------
+
+export interface SearchResult { readonly url: string; readonly title: string; readonly content: string }
+
+export const ResearchExtraction = z.object({
+  specs: z.array(z.object({
+    key: z.string().regex(/^[a-z][a-zA-Z0-9]*$/).describe('camelCase identifier, e.g. "size", "material"'),
+    label: z.string().min(1),
+    whyItMatters: z.string().min(1).max(300),
+    options: z.array(z.string().min(1)).max(12).describe('Common values named in the sources'),
+    sourceUrl: z.string().describe('URL of the search result that supports this spec'),
+    evidence: z.string().min(1).describe('Verbatim sentence or phrase from that result\'s content'),
+  })).max(10),
+  hsn: z.object({ code: z.string().regex(/^\d{4,8}$/), sourceUrl: z.string(), evidence: z.string().min(1) }).nullable()
+    .describe('HSN code only if a source states it'),
+});
+export type ResearchExtraction = z.infer<typeof ResearchExtraction>;
+
+/**
+ * Keeps only specs whose evidence is verbatim in the cited result. Returns the grounded subset
+ * and the number dropped; never trusts an uncited spec.
+ */
+export function groundResearch(r: ResearchExtraction, results: readonly SearchResult[]): { research: ResearchExtraction; dropped: number } {
+  const byUrl = new Map(results.map((x) => [x.url, x]));
+  const ok = (url: string, ev: string): boolean => { const src = byUrl.get(url); return !!src && isGrounded(ev, `${src.title} ${src.content}`); };
+  const specs = r.specs.filter((s) => ok(s.sourceUrl, s.evidence));
+  const unique = specs.filter((s, i) => specs.findIndex((x) => x.key === s.key) === i);
+  const hsn = r.hsn && ok(r.hsn.sourceUrl, r.hsn.evidence) && isGrounded(r.hsn.code, r.hsn.evidence) ? r.hsn : null;
+  return { research: { specs: unique, hsn }, dropped: r.specs.length - unique.length };
+}
+
+export function extractResearch(llm: StructuredLlm, itemName: string, usage: string | null, results: readonly SearchResult[]): Promise<ExtractResult<ResearchExtraction>> {
+  const sources = results.map((r, i) => `[${i + 1}] ${r.url}\nTitle: ${r.title}\n${r.content}`).join('\n\n');
+  return llm.extract({
+    purpose: 'spec research',
+    schema: ResearchExtraction,
+    toolName: 'record_spec_checklist',
+    toolDescription: 'Record the specifications a buyer must decide before requesting quotes',
+    system: `${COMMON_RULES}\nFrom the web sources only, list the specifications that define this item when buying it from a dealer (size, material, finish, grade, type, standard). Each spec must cite one source URL and copy evidence verbatim from it. Skip anything the sources do not support.`,
+    content: [{ text: `Item: ${itemName}\nUsage: ${usage ?? 'not stated'}\n\nSources:\n${sources}` }],
+    maxTokens: 2500,
+    verify: (r) => (groundResearch(r, results).research.specs.length ? [] : ['No spec is supported by verbatim evidence from the sources']),
+  });
+}
+
+// ---------- Bill / photo ----------
+
+export const DocumentExtraction = z.object({
+  lines: z.array(z.object({
+    lineId: z.string(),
+    values: z.array(z.object({
+      key: z.string(),
+      value: z.string().min(1),
+      observation: z.string().min(1).describe('Where in the document/photo this was seen'),
+    })),
+  })),
+  notes: z.array(z.string()),
+});
+export type DocumentExtraction = z.infer<typeof DocumentExtraction>;
+
+export interface ChecklistForExtraction { readonly lineId: string; readonly itemName: string; readonly specs: readonly { key: string; label: string; options: readonly string[] }[] }
+
+export function verifyDocument(checklists: readonly ChecklistForExtraction[]) {
+  return (d: DocumentExtraction): string[] => {
+    const p: string[] = [];
+    for (const l of d.lines) {
+      const c = checklists.find((x) => x.lineId === l.lineId);
+      if (!c) { p.push(`unknown lineId ${l.lineId}`); continue; }
+      for (const v of l.values) if (!c.specs.some((s) => s.key === v.key)) p.push(`unknown key ${l.lineId}.${v.key}`);
+    }
+    return p;
+  };
+}
+
+export function extractDocument(llm: StructuredLlm, part: ContentPart, kind: 'bill' | 'photo', checklists: readonly ChecklistForExtraction[]): Promise<ExtractResult<DocumentExtraction>> {
+  const list = checklists.map((c) => `lineId ${c.lineId} (${c.itemName}): ${c.specs.map((s) => `${s.key}="${s.label}"`).join(', ')}`).join('\n');
+  return llm.extract({
+    purpose: `${kind} extraction`,
+    schema: DocumentExtraction,
+    toolName: 'record_observed_specs',
+    toolDescription: 'Record specification values visible in the document or photo',
+    system: `${COMMON_RULES}\nOnly report values you can actually read or clearly see. Sizes from photos are estimates; say so in the observation. Use only the listed keys.`,
+    content: [part, { text: `This is a ${kind === 'bill' ? 'previous bill/invoice' : 'photo of where the item is used'}.\nSpecifications to look for:\n${list}` }],
+    maxTokens: 2000,
+    vision: true,
+    verify: verifyDocument(checklists),
+  });
+}
+
+// ---------- Dealer quote (message, document or call transcript) ----------
+
+const Q = z.string().min(1).describe('Verbatim supporting words from the dealer text');
+
+export const QuoteExtraction = z.object({
+  isQuote: z.boolean().describe('True if the text gives at least one price'),
+  lines: z.array(z.object({
+    lineId: z.string(),
+    unitPriceRupees: z.number().positive().nullable(),
+    priceQuote: Q.nullable(),
+    offeredSpecs: z.array(z.object({ key: z.string(), value: z.string().min(1), quote: Q })),
+  })),
+  priceBasis: z.object({ value: z.enum(['exclusiveOfGst', 'inclusiveOfGst']), quote: Q }).nullable(),
+  freight: z.object({ kind: z.enum(['included', 'charged']), amountRupees: z.number().nonnegative().nullable(), quote: Q }).nullable(),
+  deliveryDays: z.object({ value: z.number().int().positive(), quote: Q }).nullable(),
+  payment: z.object({
+    advancePercent: z.number().int().min(0).max(100),
+    balanceDue: z.enum(['onDelivery', 'beforeDispatch', 'netDays', 'notApplicable']),
+    netDays: z.number().int().positive().nullable(),
+    quote: Q,
+  }).nullable(),
+  upiId: z.object({ value: z.string().regex(/^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z]{2,64}$/), quote: Q }).nullable(),
+  gstin: z.object({ value: z.string().regex(/^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/), quote: Q }).nullable(),
+});
+export type QuoteExtraction = z.infer<typeof QuoteExtraction>;
+
+export function verifyQuote(text: string, lineIds: readonly string[]) {
+  return (q: QuoteExtraction): string[] => {
+    const p: string[] = [];
+    const g = (quote: string | null | undefined, path: string): void => { if (quote && !isGrounded(quote, text)) p.push(`${path}.quote is not verbatim from the dealer text`); };
+    const n = (value: number | null | undefined, quote: string | null | undefined, path: string): void => {
+      if (value !== null && value !== undefined && (!quote || !numberAppearsIn(value, quote))) p.push(`${path} value ${value} does not appear in its quote`);
+    };
+    q.lines.forEach((l, i) => {
+      if (!lineIds.includes(l.lineId)) p.push(`lines.${i}.lineId ${l.lineId} is unknown`);
+      if ((l.unitPriceRupees === null) !== (l.priceQuote === null)) p.push(`lines.${i}: price and priceQuote must both be set or both null`);
+      g(l.priceQuote, `lines.${i}.price`);
+      n(l.unitPriceRupees, l.priceQuote, `lines.${i}.unitPriceRupees`);
+      l.offeredSpecs.forEach((s, j) => g(s.quote, `lines.${i}.offeredSpecs.${j}`));
+    });
+    g(q.priceBasis?.quote, 'priceBasis');
+    g(q.freight?.quote, 'freight');
+    if (q.freight?.kind === 'charged' && q.freight.amountRupees === null) p.push('freight charged needs amountRupees');
+    if (q.freight?.kind === 'charged') n(q.freight.amountRupees, q.freight.quote, 'freight.amountRupees');
+    g(q.deliveryDays?.quote, 'deliveryDays');
+    n(q.deliveryDays?.value, q.deliveryDays?.quote, 'deliveryDays.value');
+    g(q.payment?.quote, 'payment');
+    if (q.payment && q.payment.advancePercent > 0) n(q.payment.advancePercent, q.payment.quote, 'payment.advancePercent');
+    g(q.upiId?.quote, 'upiId');
+    if (q.upiId && !isGrounded(q.upiId.value, q.upiId.quote)) p.push('upiId.value must appear in its quote');
+    g(q.gstin?.quote, 'gstin');
+    return p;
+  };
+}
+
+export interface LineForQuote { readonly lineId: string; readonly itemName: string; readonly quantity: number; readonly specs: readonly { key: string; label: string; value: string }[] }
+
+export function extractQuote(
+  llm: StructuredLlm, text: string, lines: readonly LineForQuote[], source: 'whatsappText' | 'writtenDocument' | 'callTranscript', attachment?: ContentPart,
+): Promise<ExtractResult<QuoteExtraction>> {
+  const req = lines.map((l) => `lineId ${l.lineId}: ${l.quantity} x ${l.itemName}; specs ${l.specs.map((s) => `${s.key}=${s.value}`).join(', ')}`).join('\n');
+  const label = source === 'callTranscript' ? 'Phone call transcript (dealer and agent)' : source === 'writtenDocument' ? 'Text of the dealer\'s written quotation' : 'Dealer WhatsApp message';
+  return llm.extract({
+    purpose: source === 'callTranscript' ? 'call extraction' : 'quote extraction',
+    schema: QuoteExtraction,
+    toolName: 'record_dealer_quote',
+    toolDescription: 'Record exactly what the dealer offered',
+    system: `${COMMON_RULES}\nRecord only what the DEALER stated or agreed to. For a call, ignore prices the agent proposed unless the dealer accepted them in their own words. offeredSpecs: only spec values the dealer stated, using the given keys. GST: "extra", "+GST" means exclusiveOfGst; "incl. GST" means inclusiveOfGst.`,
+    content: [...(attachment ? [attachment] : []), { text: `Our requirement:\n${req}\n\n${label}:\n"""${text}"""` }],
+    maxTokens: 2000,
+    vision: !!attachment,
+    verify: verifyQuote(text, lines.map((l) => l.lineId)),
+  });
+}
+
+// ---------- Short spoken/written replies (explanation layer helper) ----------
+
+export const DraftMessage = z.object({ text: z.string().min(1).max(1000) });
+
+/** Drafts wording only; every fact in it comes from `facts` and the buyer reviews it before sending. */
+export function draftMessage(llm: StructuredLlm, purpose: string, language: string, facts: string): Promise<ExtractResult<z.infer<typeof DraftMessage>>> {
+  return llm.extract({
+    purpose,
+    schema: DraftMessage,
+    toolName: 'record_draft',
+    toolDescription: 'Record the drafted message',
+    system: `${COMMON_RULES}\nWrite a short, polite business message in ${language} using ONLY the facts given. Do not add prices, dates or promises that are not in the facts.`,
+    content: [{ text: facts }],
+    maxTokens: 600,
+    verify: (d) => numbersNotInFacts(d.text, facts),
+  });
+}
+
+export function numbersNotInFacts(text: string, facts: string): string[] {
+  const allowed = new Set(numbersIn(facts));
+  return numbersIn(text).filter((n) => !allowed.has(n)).map((n) => `number ${n} is not in the facts`);
+}

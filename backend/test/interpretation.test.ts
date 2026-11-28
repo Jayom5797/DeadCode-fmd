@@ -1,0 +1,112 @@
+import { ConverseCommand } from '@aws-sdk/client-bedrock-runtime';
+import { z } from 'zod';
+import { groundResearch, numbersNotInFacts, verifyDocument, verifyQuote } from '../src/interpretation/extractors';
+import { isGrounded, numberAppearsIn, numbersIn } from '../src/interpretation/grounding';
+import { BedrockStructuredLlm } from '../src/interpretation/llm';
+
+describe('grounding', () => {
+  test('matches quotes ignoring case, punctuation and spacing', () => {
+    expect(isGrounded('GST extra', 'Rate 48/-, gst  EXTRA.')).toBe(true);
+    expect(isGrounded('हिंज 48 रुपये', 'भाई, हिंज 48 रुपये है।')).toBe(true);
+    expect(isGrounded('GST included', 'GST extra')).toBe(false);
+    expect(isGrounded('', 'anything')).toBe(false);
+  });
+  test('numbers: Devanagari digits, Indian commas, decimals', () => {
+    expect(numbersIn('१०० दरवाजे, Rs 1,20,000 and 4.50')).toEqual(['100', '120000', '4.5']);
+    expect(numberAppearsIn(300, '100 safety doors')).toBe(false);
+    expect(numberAppearsIn(48, 'Rs 48/-')).toBe(true);
+  });
+  test('draft messages may not introduce numbers', () => {
+    expect(numbersNotInFacts('Price 48, delivery 5 days', 'price 48; delivery 5')).toEqual([]);
+    expect(numbersNotInFacts('Price 45', 'price 48')).toEqual(['number 45 is not in the facts']);
+  });
+});
+
+describe('research grounding', () => {
+  const results = [{ url: 'https://a.example/x', title: 'Guide', content: 'Hinges come in 100 mm size. HSN code 8302 applies.' }];
+  test('drops specs citing unknown URLs or non-verbatim evidence, and duplicates', () => {
+    const r = groundResearch({
+      specs: [
+        { key: 'size', label: 'Size', whyItMatters: 'fit', options: [], sourceUrl: 'https://a.example/x', evidence: 'come in 100 mm size' },
+        { key: 'size', label: 'Size', whyItMatters: 'fit', options: [], sourceUrl: 'https://a.example/x', evidence: 'come in 100 mm size' },
+        { key: 'grade', label: 'Grade', whyItMatters: 'x', options: [], sourceUrl: 'https://other.example', evidence: 'Hinges' },
+        { key: 'finish', label: 'Finish', whyItMatters: 'x', options: [], sourceUrl: 'https://a.example/x', evidence: 'chrome finish' },
+      ],
+      hsn: { code: '8302', sourceUrl: 'https://a.example/x', evidence: 'HSN code 8302 applies' },
+    }, results);
+    expect(r.research.specs.map((s) => s.key)).toEqual(['size']);
+    expect(r.dropped).toBe(3);
+    expect(r.research.hsn?.code).toBe('8302');
+  });
+  test('HSN must be stated in its evidence', () => {
+    const r = groundResearch({ specs: [], hsn: { code: '7318', sourceUrl: 'https://a.example/x', evidence: 'HSN code 8302 applies' } }, results);
+    expect(r.research.hsn).toBeNull();
+  });
+});
+
+describe('quote verification', () => {
+  const text = 'Hinge Rs 48. GST extra. Delivery 5 days. 50% advance. UPI shop@okaxis';
+  const base = {
+    isQuote: true,
+    lines: [{ lineId: 'L1', unitPriceRupees: 48, priceQuote: 'Hinge Rs 48', offeredSpecs: [] }],
+    priceBasis: { value: 'exclusiveOfGst' as const, quote: 'GST extra' },
+    freight: null,
+    deliveryDays: { value: 5, quote: 'Delivery 5 days' },
+    payment: { advancePercent: 50, balanceDue: 'onDelivery' as const, netDays: null, quote: '50% advance' },
+    upiId: { value: 'shop@okaxis', quote: 'UPI shop@okaxis' },
+    gstin: null,
+  };
+  const v = verifyQuote(text, ['L1']);
+  test('accepts a grounded quote', () => expect(v(base)).toEqual([]));
+  test('rejects numbers not in their quote, unknown lines and invented text', () => {
+    expect(v({ ...base, lines: [{ ...base.lines[0], unitPriceRupees: 45 }] })).toEqual(['lines.0.unitPriceRupees value 45 does not appear in its quote']);
+    expect(v({ ...base, lines: [{ ...base.lines[0], lineId: 'L9' }] })).toEqual(['lines.0.lineId L9 is unknown']);
+    expect(v({ ...base, deliveryDays: { value: 3, quote: 'Delivery 3 days' } })).toEqual(['deliveryDays.quote is not verbatim from the dealer text']);
+    expect(v({ ...base, deliveryDays: { value: 3, quote: 'Delivery 5 days' } })).toEqual(['deliveryDays.value value 3 does not appear in its quote']);
+    expect(v({ ...base, freight: { kind: 'charged', amountRupees: null, quote: 'GST extra' } })).toEqual(['freight charged needs amountRupees']);
+    expect(v({ ...base, lines: [{ ...base.lines[0], priceQuote: null }] })).toContain('lines.0: price and priceQuote must both be set or both null');
+    expect(v({ ...base, upiId: { value: 'other@okaxis', quote: 'UPI shop@okaxis' } })).toEqual(['upiId.value must appear in its quote']);
+  });
+  test('document keys must be in the checklist', () => {
+    const vd = verifyDocument([{ lineId: 'L1', itemName: 'hinge', specs: [{ key: 'size', label: 'Size', options: [] }] }]);
+    expect(vd({ lines: [{ lineId: 'L1', values: [{ key: 'size', value: '4 in', observation: 'bill' }, { key: 'colour', value: 'red', observation: 'x' }] }, { lineId: 'L2', values: [] }], notes: [] }))
+      .toEqual(['unknown key L1.colour', 'unknown lineId L2']);
+  });
+});
+
+describe('BedrockStructuredLlm', () => {
+  const schema = z.object({ n: z.number().int() });
+  const reply = (input: unknown) => ({ output: { message: { role: 'assistant', content: [{ toolUse: { toolUseId: 't1', name: 'emit', input } }] } }, usage: { inputTokens: 10, outputTokens: 5 } });
+
+  test('returns validated tool input and forces the tool', async () => {
+    const send = jest.fn().mockResolvedValue(reply({ n: 3 }));
+    const llm = new BedrockStructuredLlm({ send } as never, 'model-a', 'model-v');
+    const r = await llm.extract({ purpose: 'p', schema, toolName: 'emit', toolDescription: 'd', system: 's', content: [{ text: 'x' }], maxTokens: 50 });
+    expect(r).toEqual({ value: { n: 3 }, usage: { inputTokens: 10, outputTokens: 5 } });
+    const cmd = send.mock.calls[0][0] as ConverseCommand;
+    expect(cmd.input.modelId).toBe('model-a');
+    expect(cmd.input.toolConfig?.toolChoice).toEqual({ tool: { name: 'emit' } });
+    expect(cmd.input.inferenceConfig?.temperature).toBe(0);
+  });
+
+  test('retries once with feedback, then fails loudly', async () => {
+    const send = jest.fn().mockResolvedValueOnce(reply({ n: 'x' })).mockResolvedValueOnce(reply({ n: 2 }));
+    const llm = new BedrockStructuredLlm({ send } as never, 'a', 'v');
+    const r = await llm.extract({ purpose: 'p', schema, toolName: 'emit', toolDescription: 'd', system: 's', content: [{ image: { format: 'png', bytes: new Uint8Array([1]) } }], maxTokens: 50, vision: true, verify: (v) => (v.n > 5 ? ['too big'] : []) });
+    expect(r.value.n).toBe(2);
+    expect(r.usage.inputTokens).toBe(20);
+    expect((send.mock.calls[1][0] as ConverseCommand).input.modelId).toBe('v');
+    expect(JSON.stringify((send.mock.calls[1][0] as ConverseCommand).input.messages)).toMatch(/Rejected/);
+
+    const bad = jest.fn().mockResolvedValue(reply({ n: 9 }));
+    const llm2 = new BedrockStructuredLlm({ send: bad } as never, 'a', 'v');
+    await expect(llm2.extract({ purpose: 'p', schema, toolName: 'emit', toolDescription: 'd', system: 's', content: [{ document: { format: 'pdf', name: 'b', bytes: new Uint8Array([1]) } }], maxTokens: 50, verify: (v) => (v.n > 5 ? ['too big'] : []) }))
+      .rejects.toMatchObject({ code: 'LLM_INVALID_OUTPUT', details: { problems: ['too big'] } });
+    expect(bad).toHaveBeenCalledTimes(2);
+  });
+
+  test('service errors become EXTERNAL_API', async () => {
+    const llm = new BedrockStructuredLlm({ send: jest.fn().mockRejectedValue(new Error('AccessDenied')) } as never, 'a', 'v');
+    await expect(llm.extract({ purpose: 'p', schema, toolName: 'emit', toolDescription: 'd', system: 's', content: [], maxTokens: 50 })).rejects.toMatchObject({ code: 'EXTERNAL_API' });
+  });
+});

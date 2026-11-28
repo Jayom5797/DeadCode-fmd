@@ -1,0 +1,647 @@
+import {
+  checkClaims, evaluateQuotes, finalizeBlockers, formatInr, landedCost, Quote, Recommendation, Requirement,
+} from '@findmydeal/core';
+import { Maps, PlaceCandidate, stateCodeFor } from '../adapters/maps';
+import { SpeechToText, Transcription } from '../adapters/speech';
+import { WebSearch } from '../adapters/webSearch';
+import { Messenger } from '../adapters/whatsapp';
+import { AppError } from '../errors';
+import {
+  ChecklistForExtraction, extractDocument, extractQuote, extractRequest, extractResearch, groundResearch, LineForQuote, SearchResult,
+} from '../interpretation/extractors';
+import { ContentPart, ExtractResult, StructuredLlm } from '../interpretation/llm';
+import { agreementHash, describePayment, renderAgreement } from '../planning/agreement';
+import { estimateFreight } from '../planning/freight';
+import { nextNegotiationAction, NegotiationAction } from '../planning/negotiation';
+import { checkOtp, generateOtp, generateToken, OTP_TTL_MS, otpHash, tokenHash } from '../planning/otp';
+import { advanceAmount, upiPaymentLink } from '../planning/upi';
+import { CaseService } from '../session/caseService';
+import { CaseState, claimsForCurrentQuote, currentQuotes, specAttributes } from '../session/caseState';
+import { Actor, BuyerProfile, CaseDealer, CaseEvent, Mandate } from '../session/events';
+import { CaseRepository } from '../session/ports';
+import { nextStep, NextStep, quantityFromAnswer } from '../validation/clarification';
+import { assembleQuote, claimsFromCall } from '../validation/quoteAssembly';
+
+export interface Integrations {
+  readonly llm: StructuredLlm;
+  readonly search: WebSearch;
+  readonly maps: Maps;
+  readonly messenger: Messenger;
+  readonly speech: SpeechToText;
+}
+
+export interface Limits {
+  readonly llmTokenBudgetPerCase: number;
+  readonly appBaseUrl: string;
+}
+
+/** Web results per research query; two queries per item. */
+export const RESEARCH_RESULTS_PER_QUERY = 5;
+export const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
+
+export interface CaseView {
+  readonly state: CaseState;
+  readonly next: NextStep;
+  readonly specs: Record<string, ReturnType<typeof specAttributes>>;
+  readonly evaluation: EvaluationView | null;
+}
+
+export interface EvaluationView {
+  readonly recommendation: Recommendation;
+  readonly blockers: Record<string, ReturnType<typeof finalizeBlockers>>;
+  readonly claimChecks: Record<string, ReturnType<typeof checkClaims>>;
+  /** Quotes whose unknown freight was replaced by a labelled estimate for comparison only. */
+  readonly freightEstimates: Record<string, { amountPaise: number; basis: string }>;
+  /** Why an estimate could not be made, per quote. */
+  readonly freightEstimateErrors: Record<string, string>;
+}
+
+type Ev = CaseEvent;
+
+/**
+ * Application service: orchestrates session, interpretation, validation, planning and adapters.
+ * Every outbound action (message, call, agreement, payment link) requires a buyer call to a
+ * method named for that action; nothing is sent implicitly.
+ */
+export class ProcurementService {
+  constructor(
+    private readonly cases: CaseService,
+    private readonly repo: CaseRepository,
+    private readonly x: Integrations,
+    private readonly limits: Limits,
+  ) {}
+
+  // ---------- Case ----------
+
+  open(actor: Actor, buyer: BuyerProfile): Promise<CaseState> {
+    return this.cases.open(actor, buyer);
+  }
+
+  async view(caseId: string, actor: Actor): Promise<CaseView> {
+    const state = await this.cases.get(caseId, actor);
+    const specs = Object.fromEntries(state.lineOrder.map((id) => [id, specAttributes(state.lines[id])]));
+    const evaluation = state.requirement && currentQuotes(state).length ? await this.evaluate(state) : null;
+    return { state, next: nextStep(state), specs, evaluation };
+  }
+
+  cancel(caseId: string, actor: Actor, reason: string): Promise<CaseState> {
+    return this.cases.dispatch(caseId, actor, [{ type: 'case.cancelled', reason }]);
+  }
+
+  // ---------- Phase 1: requirement intelligence ----------
+
+  transcribe(audio: Uint8Array, mimeType: string, languageCode: string | null): Promise<Transcription> {
+    return this.x.speech.transcribe(audio, mimeType, languageCode);
+  }
+
+  async captureRequest(caseId: string, actor: Actor, transcript: string, language: string): Promise<CaseState> {
+    const text = transcript.trim();
+    if (!text) throw new AppError('VALIDATION', 'The request is empty', 'Say or type what you need to buy');
+    const state = await this.cases.get(caseId, actor);
+    this.checkBudget(state);
+    const ev = await this.cases.storeTextEvidence(caseId, 'transcript', 'Buyer request', text);
+    const r = await extractRequest(this.x.llm, text);
+    const used = this.usage('request extraction', r);
+    if (!r.value.items.length) {
+      await this.cases.dispatch(caseId, actor, [ev, { type: 'request.captured', transcript: text, language, evidenceId: ev.evidence.evidenceId }, used]);
+      throw new AppError('VALIDATION', 'I could not find an item to buy in that request', `Name the item, for example "300 door hinges". ${r.value.unclear.join(' ')}`.trim());
+    }
+    const items = r.value.items.map((it, i) => ({ lineId: `L${i + 1}`, ...it }));
+    return this.cases.dispatch(caseId, actor, [
+      ev,
+      { type: 'request.captured', transcript: text, language, evidenceId: ev.evidence.evidenceId },
+      { type: 'items.extracted', items, evidenceIds: [ev.evidence.evidenceId] },
+      used,
+    ]);
+  }
+
+  /** Researches which specifications define an item, keeping only specs with verbatim web evidence. */
+  async researchLine(caseId: string, actor: Actor, lineId: string): Promise<{ state: CaseState; dropped: number }> {
+    const state = await this.cases.get(caseId, actor);
+    this.checkBudget(state);
+    const line = state.lines[lineId];
+    if (!line) throw new AppError('NOT_FOUND', `Unknown item ${lineId}`, 'Refresh the case');
+    const queries = [`${line.item.searchQuery} specifications sizes material buying guide`, `${line.item.itemName} types sizes standard India HSN code`];
+    const results = dedupeResults((await Promise.all(queries.map((q) => this.x.search.search(q, RESEARCH_RESULTS_PER_QUERY)))).flat());
+    if (!results.length) throw new AppError('EXTERNAL_API', 'Web search returned no results', 'Answer the specification questions yourself or try again');
+    const r = await extractResearch(this.x.llm, line.item.itemName, line.item.usage?.text ?? null, results);
+    const { research, dropped } = groundResearch(r.value, results);
+
+    const usedUrls = [...new Set([...research.specs.map((s) => s.sourceUrl), ...(research.hsn ? [research.hsn.sourceUrl] : [])])];
+    const evidenceByUrl = new Map<string, string>();
+    const evEvents: Ev[] = [];
+    for (const url of usedUrls) {
+      const src = results.find((x) => x.url === url)!;
+      const ev = await this.cases.storeTextEvidence(caseId, 'webSource', src.title.slice(0, 200) || url, `${src.title}\n${url}\n\n${src.content}`, { url });
+      evidenceByUrl.set(url, ev.evidence.evidenceId);
+      evEvents.push(ev);
+    }
+    const next = await this.cases.dispatch(caseId, actor, [
+      ...evEvents,
+      {
+        type: 'checklist.researched',
+        lineId,
+        specs: research.specs.map((s) => ({ key: s.key, label: s.label, whyItMatters: s.whyItMatters, options: s.options, sourceIds: [evidenceByUrl.get(s.sourceUrl)!] })),
+        hsn: research.hsn ? { code: research.hsn.code, sourceIds: [evidenceByUrl.get(research.hsn.sourceUrl)!] } : null,
+      },
+      this.usage('spec research', r),
+    ]);
+    return { state: next, dropped };
+  }
+
+  /** Bill or photo: values found become "needs confirmation" observations, never confirmed specs. */
+  async addUpload(caseId: string, actor: Actor, body: Uint8Array, mimeType: string, kind: 'bill' | 'photo', filename: string): Promise<CaseState> {
+    if (actor.kind !== 'buyer') throw new AppError('FORBIDDEN', 'Only the buyer can upload', 'Sign in');
+    if (!body.byteLength || body.byteLength > MAX_UPLOAD_BYTES) throw new AppError('VALIDATION', 'File must be under 4 MB', 'Use a smaller photo or a single-page PDF');
+    const part = toContentPart(body, mimeType, filename);
+    const state = await this.cases.get(caseId, actor);
+    this.checkBudget(state);
+    const checklists: ChecklistForExtraction[] = state.lineOrder.map((id) => ({
+      lineId: id,
+      itemName: state.lines[id].item.itemName,
+      specs: specAttributes(state.lines[id]).map((a) => ({ key: a.key, label: a.label, options: state.lines[id].checklist.find((c) => c.key === a.key)?.options ?? [] })),
+    })).filter((c) => c.specs.length);
+    if (!checklists.length) throw new AppError('INVALID_TRANSITION', 'Research the item specifications before uploading', 'Run research first');
+    const ev = await this.cases.storeEvidence(caseId, 'upload', `${kind === 'bill' ? 'Old bill' : 'Photo'}: ${filename}`.slice(0, 200), body, mimeType);
+    const r = await extractDocument(this.x.llm, part, kind, checklists);
+    const obs: Ev[] = r.value.lines.flatMap((l) => l.values.map((v): Ev => ({ type: 'observation.added', lineId: l.lineId, key: v.key, value: v.value, sourceId: ev.evidence.evidenceId })));
+    return this.cases.dispatch(caseId, actor, [ev, ...obs, this.usage(`${kind} extraction`, r)]);
+  }
+
+  /** Buyer's own answer confirms a spec; the answer text itself is the evidence. */
+  async answerSpec(caseId: string, actor: Actor, lineId: string, key: string, value: string, label?: string): Promise<CaseState> {
+    const v = value.trim();
+    if (!v) throw new AppError('VALIDATION', 'Answer is empty', 'Type or choose a value');
+    const ev = await this.cases.storeTextEvidence(caseId, 'buyerAnswer', `Buyer answer: ${label ?? key}`.slice(0, 200), `${lineId}.${key} = ${v}`);
+    return this.cases.dispatch(caseId, actor, [ev, { type: 'spec.confirmed', lineId, key, value: v, sourceId: ev.evidence.evidenceId, ...(label ? { label } : {}) }]);
+  }
+
+  /** Buyer accepts a value observed in a source (bill, photo) as is. */
+  confirmObserved(caseId: string, actor: Actor, lineId: string, key: string, value: string, sourceId: string): Promise<CaseState> {
+    return this.cases.dispatch(caseId, actor, [{ type: 'spec.confirmed', lineId, key, value, sourceId }]);
+  }
+
+  async setQuantity(caseId: string, actor: Actor, lineId: string, answer: { total?: number; perUsageUnit?: number }, unit: 'pcs' | 'set' | 'kg' | 'm' | 'box'): Promise<CaseState> {
+    const state = await this.cases.get(caseId, actor);
+    const line = state.lines[lineId];
+    if (!line) throw new AppError('NOT_FOUND', `Unknown item ${lineId}`, 'Refresh the case');
+    let quantity: number;
+    try { quantity = quantityFromAnswer(answer, line.item.usage?.unitsCount ?? null); } catch (e) { throw new AppError('VALIDATION', (e as Error).message, 'Enter the total quantity'); }
+    const detail = answer.perUsageUnit !== undefined ? `${answer.perUsageUnit} per unit x ${line.item.usage?.unitsCount} = ${quantity}` : `${quantity}`;
+    const ev = await this.cases.storeTextEvidence(caseId, 'buyerAnswer', `Buyer answer: quantity of ${line.item.itemName}`, `${lineId}.quantity = ${detail} ${unit}`);
+    return this.cases.dispatch(caseId, actor, [ev, { type: 'item.updated', lineId, quantity, unit, sourceId: ev.evidence.evidenceId }]);
+  }
+
+  async setHsn(caseId: string, actor: Actor, lineId: string, hsnCode: string): Promise<CaseState> {
+    const ev = await this.cases.storeTextEvidence(caseId, 'buyerAnswer', 'Buyer answer: HSN code', `${lineId}.hsnCode = ${hsnCode}`);
+    return this.cases.dispatch(caseId, actor, [ev, { type: 'item.updated', lineId, hsnCode, sourceId: ev.evidence.evidenceId }]);
+  }
+
+  confirmRequirement(caseId: string, actor: Actor, requiredWithinDays: number | null): Promise<CaseState> {
+    return this.cases.dispatch(caseId, actor, [{ type: 'requirement.confirmed', requiredWithinDays }]);
+  }
+
+  // ---------- Phase 2: dealer discovery ----------
+
+  async searchDealers(caseId: string, actor: Actor, radiusKm: number, query?: string): Promise<PlaceCandidate[]> {
+    const state = await this.cases.get(caseId, actor);
+    const req = this.requireRequirement(state);
+    if (!state.buyer.location) throw new AppError('VALIDATION', 'Your shop location is not set', 'Add your location to search nearby dealers, or add dealers yourself');
+    const q = query?.trim() || `${req.lines.map((l) => l.itemName).join(' ')} hardware wholesale dealer ${state.buyer.city}`;
+    const found = await this.x.maps.searchDealers(q, state.buyer.location, radiusKm * 1000);
+    const known = new Set(Object.values(state.dealers).map((d) => d.phoneE164).filter(Boolean));
+    return found.filter((p) => !p.phoneE164 || !known.has(p.phoneE164));
+  }
+
+  async addDealer(caseId: string, actor: Actor, input: {
+    name: string;
+    city: string;
+    stateCode: string | null;
+    stateName?: string | null;
+    phoneE164: string | null;
+    address: string | null;
+    source: 'googlePlaces' | 'buyer';
+    sourceRef: string | null;
+    location: { lat: number; lng: number } | null;
+  }): Promise<CaseState> {
+    const stateCode = input.stateCode ?? stateCodeFor(input.stateName ?? null);
+    if (!stateCode) throw new AppError('VALIDATION', `State of ${input.name} is unknown`, 'Choose the dealer\'s state; GST depends on it');
+    const dealer: CaseDealer = { dealerId: this.cases.newId('dlr'), name: input.name, city: input.city, stateCode, phoneE164: input.phoneE164, address: input.address, source: input.source, sourceRef: input.sourceRef, location: input.location };
+    const next = await this.cases.dispatch(caseId, actor, [{ type: 'dealer.added', dealer }]);
+    if (dealer.phoneE164) await this.repo.putIndex('dealerPhone', dealer.phoneE164, caseId, dealer.dealerId);
+    return next;
+  }
+
+  removeDealer(caseId: string, actor: Actor, dealerId: string): Promise<CaseState> {
+    return this.cases.dispatch(caseId, actor, [{ type: 'dealer.removed', dealerId }]);
+  }
+
+  setMandate(caseId: string, actor: Actor, mandate: Mandate): Promise<CaseState> {
+    return this.cases.dispatch(caseId, actor, [{ type: 'mandate.set', mandate }]);
+  }
+
+  // ---------- Phase 3: written outreach ----------
+
+  /** The RFQ each dealer would receive. Template body text must match the Meta-approved template (docs/PENDING.md). */
+  async previewOutreach(caseId: string, actor: Actor): Promise<{ dealerId: string; params: string[]; text: string }[]> {
+    const state = await this.cases.get(caseId, actor);
+    const req = this.requireRequirement(state);
+    return Object.values(state.dealers).map((d) => {
+      const params = rfqParams(state, req);
+      return { dealerId: d.dealerId, params, text: renderRfq(params) };
+    });
+  }
+
+  async approveOutreach(caseId: string, actor: Actor, dealerIds: string[]): Promise<CaseState> {
+    let state = await this.cases.dispatch(caseId, actor, [{ type: 'outreach.approved', dealerIds, channel: 'whatsapp' }]);
+    const req = this.requireRequirement(state);
+    for (const dealerId of dealerIds) {
+      const d = state.dealers[dealerId];
+      const params = rfqParams(state, req);
+      try {
+        const messageId = await this.x.messenger.sendTemplate(d.phoneE164!, params);
+        const ev = await this.cases.storeTextEvidence(caseId, 'outboundMessage', `RFQ to ${d.name}`, renderRfq(params), { dealerId });
+        state = await this.cases.dispatch(caseId, actor, [ev, { type: 'outreach.sent', dealerId, channel: 'whatsapp', messageId, evidenceId: ev.evidence.evidenceId }]);
+      } catch (e) {
+        const reason = e instanceof AppError ? `${e.message}. ${e.action}` : (e as Error).message;
+        state = await this.cases.dispatch(caseId, actor, [{ type: 'outreach.failed', dealerId, reason }]);
+      }
+    }
+    return state;
+  }
+
+  /**
+   * A dealer's written reply (WhatsApp webhook, or pasted/forwarded by the buyer).
+   * All written messages from this dealer are re-read together so terms given across several
+   * messages combine into one quote. "CONFIRM <code>" confirms a pending verbal quote.
+   */
+  async ingestDealerMessage(
+    caseId: string, actor: Actor, dealerId: string, text: string | null, attachment?: { body: Uint8Array; mimeType: string; filename: string },
+  ): Promise<CaseState> {
+    let state = await this.loadForActor(caseId, actor);
+    const dealer = state.dealers[dealerId];
+    if (!dealer) throw new AppError('NOT_FOUND', 'Unknown dealer', 'Add the dealer first');
+    this.requireRequirement(state);
+    const events: Ev[] = [];
+    let attachmentPart: ContentPart | undefined;
+    if (attachment) {
+      attachmentPart = toContentPart(attachment.body, attachment.mimeType, attachment.filename);
+      events.push(await this.cases.storeEvidence(caseId, 'dealerMessage', `Attachment from ${dealer.name}: ${attachment.filename}`.slice(0, 200), attachment.body, attachment.mimeType, { dealerId }));
+    }
+    if (text?.trim()) events.push(await this.cases.storeTextEvidence(caseId, 'dealerMessage', `Message from ${dealer.name}`, text.trim(), { dealerId }));
+    if (!events.length) throw new AppError('VALIDATION', 'Empty message', 'Paste the dealer\'s message text');
+    const replyEvidenceId = (events[events.length - 1] as Extract<Ev, { type: 'evidence.added' }>).evidence.evidenceId;
+    events.push({ type: 'dealer.replied', dealerId, evidenceId: replyEvidenceId });
+    state = await this.cases.dispatch(caseId, actor, events);
+
+    const pending = state.confirmations[dealerId];
+    if (pending && text && new RegExp(`\\bconfirm\\s*${pending.code}\\b`, 'i').test(text)) {
+      const verbal = state.quotes.find((q) => q.quoteId === pending.quoteId)!;
+      const written: Quote = { ...verbal, quoteId: this.cases.newId('q'), confirmation: 'dealerConfirmedInWriting', evidenceIds: [...verbal.evidenceIds, pending.evidenceId, replyEvidenceId] };
+      return this.cases.dispatch(caseId, actor, [{ type: 'quote.recorded', quote: written }]);
+    }
+
+    const conversation = await this.dealerWrittenText(state, dealerId);
+    return this.extractAndRecord(caseId, actor, state, dealer, conversation, attachmentPart, attachment ? 'writtenDocument' : 'whatsappText', dealerEvidenceIds(state, dealerId));
+  }
+
+  /** Transcript of a call with a dealer (from the calling agent, or a call the buyer made). */
+  async ingestCallTranscript(caseId: string, actor: Actor, dealerId: string, transcript: string): Promise<CaseState> {
+    const state = await this.loadForActor(caseId, actor);
+    const dealer = state.dealers[dealerId];
+    if (!dealer) throw new AppError('NOT_FOUND', 'Unknown dealer', 'Add the dealer first');
+    const req = this.requireRequirement(state);
+    this.checkBudget(state);
+    const ev = await this.cases.storeTextEvidence(caseId, 'callTranscript', `Call with ${dealer.name}`, transcript, { dealerId });
+    const r = await extractQuote(this.x.llm, transcript, linesForQuote(req), 'callTranscript');
+    const claims = claimsFromCall(r.value, dealerId, ev.evidence.evidenceId, this.cases.now(), () => this.cases.newId('clm'));
+    const a = assembleQuote(r.value, { requirement: req, dealer, quoteId: this.cases.newId('q'), source: 'callTranscript', evidenceIds: [ev.evidence.evidenceId] });
+    const events: Ev[] = [ev, { type: 'dealer.replied', dealerId, evidenceId: ev.evidence.evidenceId }, this.usage('call extraction', r)];
+    if (claims.length) events.push({ type: 'claims.recorded', claims });
+    if (a.quote) events.push({ type: 'quote.recorded', quote: a.quote });
+    if (a.missing.length) events.push({ type: 'quote.followup', dealerId, missing: [...a.missing], evidenceId: ev.evidence.evidenceId });
+    return this.cases.dispatch(caseId, actor, events);
+  }
+
+  /** Sends a verbal quote back to the dealer for written confirmation. Buyer-initiated. */
+  async requestConfirmation(caseId: string, actor: Actor, dealerId: string): Promise<CaseState> {
+    const state = await this.cases.get(caseId, actor);
+    const dealer = state.dealers[dealerId];
+    const verbal = [...state.quotes].reverse().find((q) => q.dealer.dealerId === dealerId && q.confirmation === 'unconfirmed');
+    if (!dealer || !verbal) throw new AppError('INVALID_TRANSITION', 'No unconfirmed quote for this dealer', 'Record a call first');
+    if (!dealer.phoneE164) throw new AppError('VALIDATION', 'Dealer has no phone number', 'Add the dealer\'s WhatsApp number');
+    const code = String(1000 + (Number(generateOtp()) % 9000));
+    const text = confirmationText(state, this.requireRequirement(state), verbal, code);
+    const messageId = await this.x.messenger.sendText(dealer.phoneE164, text);
+    const ev = await this.cases.storeTextEvidence(caseId, 'outboundMessage', `Confirmation request to ${dealer.name} (${messageId})`, text, { dealerId });
+    return this.cases.dispatch(caseId, actor, [ev, { type: 'confirmation.requested', dealerId, quoteId: verbal.quoteId, code, evidenceId: ev.evidence.evidenceId }]);
+  }
+
+  /** Asks the dealer for the terms still missing from their quote. Buyer-initiated. */
+  async sendFollowup(caseId: string, actor: Actor, dealerId: string): Promise<CaseState> {
+    const state = await this.cases.get(caseId, actor);
+    const dealer = state.dealers[dealerId];
+    const missing = state.followups[dealerId];
+    if (!dealer?.phoneE164 || !missing) throw new AppError('INVALID_TRANSITION', 'Nothing to follow up with this dealer', 'Wait for the dealer\'s quote');
+    const text = `Namaste ${dealer.name}, thank you for your quote for ${state.buyer.businessName}. Please also tell us: ${missing.join('; ')}.`;
+    const messageId = await this.x.messenger.sendText(dealer.phoneE164, text);
+    const ev = await this.cases.storeTextEvidence(caseId, 'outboundMessage', `Follow-up to ${dealer.name} (${messageId})`, text, { dealerId });
+    return this.cases.dispatch(caseId, actor, [ev, { type: 'followup.sent', dealerId, evidenceId: ev.evidence.evidenceId }]);
+  }
+
+  // ---------- Phase 4: negotiation (shared by chat and the calling agent) ----------
+
+  async negotiationPlan(caseId: string, actor: Actor, dealerId: string): Promise<{ lineId: string; dealerPricePaise: number; action: NegotiationAction }[]> {
+    const state = await this.cases.get(caseId, actor);
+    if (!state.mandate) throw new AppError('INVALID_TRANSITION', 'No mandate set', 'Set target and walk-away prices');
+    const q = currentQuotes(state).find((x) => x.dealer.dealerId === dealerId);
+    if (!q) throw new AppError('INVALID_TRANSITION', 'Dealer has not quoted yet', 'Wait for a quote');
+    return q.lines.map((l) => ({ lineId: l.lineId, dealerPricePaise: l.unitPricePaise, action: nextNegotiationAction(l.unitPricePaise, state.mandate!.lines[l.lineId], state.counterRounds[dealerId] ?? 0) }));
+  }
+
+  async sendCounterOffer(caseId: string, actor: Actor, dealerId: string): Promise<CaseState> {
+    const plan = await this.negotiationPlan(caseId, actor, dealerId);
+    const counters = plan.filter((p) => p.action.kind === 'counter');
+    if (!counters.length) throw new AppError('INVALID_TRANSITION', 'No counter-offer is due under your mandate', 'Accept the quote or walk away');
+    const state = await this.cases.get(caseId, actor);
+    const dealer = state.dealers[dealerId];
+    if (!dealer.phoneE164) throw new AppError('VALIDATION', 'Dealer has no phone number', 'Add the dealer\'s WhatsApp number');
+    const req = this.requireRequirement(state);
+    const parts = counters.map((c) => {
+      const rl = req.lines.find((l) => l.lineId === c.lineId)!;
+      return `${rl.quantity} ${rl.itemName} at ${formatInr((c.action as { pricePaise: number }).pricePaise)} per ${rl.unit}`;
+    });
+    const text = `Namaste ${dealer.name}, for this order from ${state.buyer.businessName} we can confirm today at: ${parts.join('; ')}. Other terms as per your quote. Please reply if this works.`;
+    const messageId = await this.x.messenger.sendText(dealer.phoneE164, text);
+    const ev = await this.cases.storeTextEvidence(caseId, 'outboundMessage', `Counter-offer to ${dealer.name} (${messageId})`, text, { dealerId });
+    const round = (state.counterRounds[dealerId] ?? 0) + 1;
+    const prices = Object.fromEntries(counters.map((c) => [c.lineId, (c.action as { pricePaise: number }).pricePaise]));
+    return this.cases.dispatch(caseId, actor, [ev, { type: 'counter.sent', dealerId, round, prices, evidenceId: ev.evidence.evidenceId }]);
+  }
+
+  // ---------- Phase 5: decide and close ----------
+
+  resolveClaim(caseId: string, actor: Actor, claimId: string): Promise<CaseState> {
+    return this.cases.dispatch(caseId, actor, [{ type: 'claim.resolved', claimId }]);
+  }
+
+  selectOffer(caseId: string, actor: Actor, quoteId: string): Promise<CaseState> {
+    return this.cases.dispatch(caseId, actor, [{ type: 'offer.selected', quoteId }]);
+  }
+
+  /** Buyer's explicit approval. Fails while any blocker remains (unconfirmed, freight unknown, open conflict). */
+  async approveDeal(caseId: string, actor: Actor, quoteId: string): Promise<CaseState> {
+    const state = await this.cases.get(caseId, actor);
+    const quote = currentQuotes(state).find((q) => q.quoteId === quoteId);
+    if (!quote) throw new AppError('NOT_FOUND', 'Quote not found', 'Select a current quote');
+    const blockers = finalizeBlockers(quote, claimsForCurrentQuote(state, quote), new Set(state.resolvedClaimIds));
+    if (blockers.length) throw new AppError('INVALID_TRANSITION', 'This offer cannot be approved yet', 'Resolve the items listed on the commitment check', { blockers });
+    const cost = landedCost(this.requireRequirement(state), quote);
+    const chain = await this.cases.chain(caseId, actor);
+    return this.cases.dispatch(caseId, actor, [{ type: 'deal.approved', quoteId, totalPaise: cost.totalPaise, ledgerHeadHash: chain[chain.length - 1].hash }]);
+  }
+
+  /** Creates the agreement and returns the dealer link. Sends it on WhatsApp when configured; otherwise the buyer shares it. */
+  async issueAgreement(caseId: string, actor: Actor, send: boolean): Promise<{ state: CaseState; link: string; sent: boolean; sendError: string | null }> {
+    const state = await this.cases.get(caseId, actor);
+    if (!state.approved) throw new AppError('INVALID_TRANSITION', 'Approve the deal first', 'Approve the selected offer');
+    const quote = state.quotes.find((q) => q.quoteId === state.approved!.quoteId)!;
+    const req = this.requireRequirement(state);
+    const dealer = state.dealers[quote.dealer.dealerId];
+    const chain = await this.cases.chain(caseId, actor);
+    const agreementId = this.cases.newId('agr');
+    const conditions = claimsForCurrentQuote(state, quote).filter((c) => state.resolvedClaimIds.includes(c.claimId)).length
+      ? ['Where the supplier said different terms on a call, the written quotation terms above apply (buyer accepted).'] : [];
+    const text = renderAgreement({
+      agreementId,
+      issuedAt: this.cases.now(),
+      requirement: req,
+      buyer: { businessName: state.buyer.businessName, city: state.buyer.city },
+      quote,
+      cost: landedCost(req, quote),
+      dealerPhone: dealer.phoneE164,
+      ledgerHeadHash: chain[chain.length - 1].hash,
+      conditions,
+    });
+    const sha256 = await agreementHash(text);
+    const ev = await this.cases.storeTextEvidence(caseId, 'agreement', `Purchase agreement ${agreementId}`, text, { dealerId: dealer.dealerId });
+    const token = generateToken();
+    const th = await tokenHash(token);
+    const next = await this.cases.dispatch(caseId, actor, [ev, { type: 'agreement.issued', agreementId, quoteId: quote.quoteId, sha256, tokenHash: th, evidenceId: ev.evidence.evidenceId }]);
+    await this.repo.putIndex('agreementToken', th, caseId, agreementId);
+    const link = `${this.limits.appBaseUrl.replace(/\/$/, '')}/agreement/${token}`;
+    if (!send || !dealer.phoneE164) return { state: next, link, sent: false, sendError: dealer.phoneE164 ? null : 'Dealer has no phone number' };
+    try {
+      await this.x.messenger.sendText(dealer.phoneE164, `Namaste ${dealer.name}, ${state.buyer.businessName} has approved your quotation. Please review and accept the purchase agreement: ${link}`);
+      return { state: next, link, sent: true, sendError: null };
+    } catch (e) {
+      return { state: next, link, sent: false, sendError: e instanceof AppError ? `${e.message}. ${e.action}` : (e as Error).message };
+    }
+  }
+
+  async publicAgreement(token: string): Promise<{ text: string; sha256: string; status: 'open' | 'accepted'; dealerName: string; buyerName: string }> {
+    const { state } = await this.byToken(token);
+    const a = state.agreement!;
+    const body = await this.cases.readEvidence(state, a.evidenceId);
+    const quote = state.quotes.find((q) => q.quoteId === a.quoteId)!;
+    return { text: new TextDecoder().decode(body), sha256: a.sha256, status: a.acceptedEvidenceId ? 'accepted' : 'open', dealerName: quote.dealer.name, buyerName: state.buyer.businessName };
+  }
+
+  /** Sends the acceptance OTP to the dealer's WhatsApp. There is no other channel: the OTP proves control of that number. */
+  async requestAcceptanceOtp(token: string): Promise<{ expiresAt: string }> {
+    const { state, caseId } = await this.byToken(token);
+    const a = state.agreement!;
+    if (a.acceptedEvidenceId) throw new AppError('INVALID_TRANSITION', 'Agreement already accepted', 'Nothing more to do');
+    const dealer = state.dealers[state.quotes.find((q) => q.quoteId === a.quoteId)!.dealer.dealerId];
+    if (!dealer.phoneE164) throw new AppError('VALIDATION', 'No phone number on record for the supplier', 'Ask the buyer to add your WhatsApp number');
+    const otp = generateOtp();
+    await this.x.messenger.sendText(dealer.phoneE164, `Your FindMyDeal OTP to accept agreement ${a.agreementId} is ${otp}. It expires in 10 minutes. Do not share it.`);
+    const expiresAt = new Date(Date.parse(this.cases.now()) + OTP_TTL_MS).toISOString();
+    await this.cases.dispatch(caseId, { kind: 'system', component: 'agreement-otp' }, [{ type: 'agreement.otpissued', otpHash: await otpHash(otp, a.agreementId), expiresAt }]);
+    return { expiresAt };
+  }
+
+  async acceptAgreement(token: string, otp: string, meta: { ip: string; userAgent: string }): Promise<{ accepted: true }> {
+    const { state, caseId } = await this.byToken(token);
+    const a = state.agreement!;
+    const dealerId = state.quotes.find((q) => q.quoteId === a.quoteId)!.dealer.dealerId;
+    const result = await checkOtp(otp, a.agreementId, a.otp, this.cases.now());
+    if (result !== 'ok') {
+      if (result === 'mismatch') await this.cases.dispatch(caseId, { kind: 'system', component: 'agreement-otp' }, [{ type: 'agreement.otpfailed' }]);
+      const msg = { expired: 'OTP expired', locked: 'Too many wrong attempts', mismatch: 'Wrong OTP', notIssued: 'Request an OTP first' }[result];
+      throw new AppError('OTP_INVALID', msg, result === 'mismatch' ? 'Check the OTP and try again' : 'Request a new OTP');
+    }
+    const ev = await this.cases.storeTextEvidence(caseId, 'acceptance', `Supplier acceptance of ${a.agreementId}`,
+      JSON.stringify({ agreementId: a.agreementId, agreementSha256: a.sha256, acceptedAt: this.cases.now(), ip: meta.ip, userAgent: meta.userAgent.slice(0, 300), method: 'whatsapp-otp' }), { dealerId });
+    await this.cases.dispatch(caseId, { kind: 'dealer', dealerId }, [ev, { type: 'agreement.accepted', evidenceId: ev.evidence.evidenceId }]);
+    return { accepted: true };
+  }
+
+  /** UPI link for the advance, straight to the dealer's UPI ID as stated in their own written message. */
+  async createAdvancePaymentLink(caseId: string, actor: Actor): Promise<CaseState> {
+    const state = await this.cases.get(caseId, actor);
+    if (state.status !== 'closed' || !state.approved) throw new AppError('INVALID_TRANSITION', 'Payment link is available after the supplier accepts the agreement', 'Wait for acceptance');
+    const quote = state.quotes.find((q) => q.quoteId === state.approved!.quoteId)!;
+    const payee = state.payees[quote.dealer.dealerId];
+    if (!payee) throw new AppError('VALIDATION', 'The supplier has not shared a UPI ID in writing', 'Ask the supplier to send their UPI ID on WhatsApp, then forward it here');
+    const amountPaise = advanceAmount(state.approved.totalPaise, quote.payment.advancePercent);
+    if (!amountPaise) throw new AppError('VALIDATION', 'No advance is due under these payment terms', describePayment(quote.payment));
+    const upiLink = upiPaymentLink({ payeeUpiId: payee.upiId, payeeName: quote.dealer.name, amountPaise, note: `Advance ${state.agreement?.agreementId ?? ''}`, reference: state.agreement?.agreementId ?? caseId });
+    return this.cases.dispatch(caseId, actor, [{ type: 'payment.linkcreated', upiLink, amountPaise, payeeUpiId: payee.upiId }]);
+  }
+
+  // ---------- Inbound routing ----------
+
+  /** Routes an inbound WhatsApp message to the most recent open case that contacted this number. */
+  async routeInbound(fromE164: string): Promise<{ caseId: string; dealerId: string } | null> {
+    const hits = await this.repo.findIndex('dealerPhone', fromE164);
+    for (const h of [...hits].reverse()) {
+      const chain = await this.repo.loadChain(h.caseId);
+      if (!chain.some((e) => e.type === 'case.cancelled' || e.type === 'agreement.accepted')) return { caseId: h.caseId, dealerId: h.ref };
+    }
+    return null;
+  }
+
+  // ---------- internals ----------
+
+  private async evaluate(state: CaseState): Promise<EvaluationView> {
+    const req = state.requirement!;
+    const quotes = currentQuotes(state);
+    const freightEstimates: EvaluationView['freightEstimates'] = {};
+    const freightEstimateErrors: EvaluationView['freightEstimateErrors'] = {};
+    const forComparison = await Promise.all(quotes.map(async (q) => {
+      if (q.freight.kind !== 'unknown') return q;
+      const dealer = state.dealers[q.dealer.dealerId];
+      const rate = state.mandate?.freightRatePaisePerKm ?? null;
+      if (rate === null) { freightEstimateErrors[q.quoteId] = 'No transporter rate in your mandate; ask the dealer for freight'; return q; }
+      if (!dealer.location || !state.buyer.location) { freightEstimateErrors[q.quoteId] = 'Dealer or shop location unknown; ask the dealer for freight'; return q; }
+      try {
+        const f = estimateFreight(await this.x.maps.roadDistanceMeters(dealer.location, state.buyer.location), rate);
+        if (f.kind === 'estimated') freightEstimates[q.quoteId] = { amountPaise: f.amountPaise, basis: f.basis };
+        return { ...q, freight: f };
+      } catch (e) {
+        // Shown to the buyer; the quote stays not-comparable until freight is known.
+        freightEstimateErrors[q.quoteId] = e instanceof AppError ? `${e.message}. ${e.action}` : (e as Error).message;
+        return q;
+      }
+    }));
+    const recommendation = evaluateQuotes(req, forComparison);
+    const blockers: EvaluationView['blockers'] = {};
+    const claimChecks: EvaluationView['claimChecks'] = {};
+    for (const q of quotes) {
+      const claims = claimsForCurrentQuote(state, q);
+      blockers[q.quoteId] = finalizeBlockers(q, claims, new Set(state.resolvedClaimIds));
+      claimChecks[q.quoteId] = checkClaims(q, claims);
+    }
+    return { recommendation, blockers, claimChecks, freightEstimates, freightEstimateErrors };
+  }
+
+  private async extractAndRecord(
+    caseId: string, actor: Actor, state: CaseState, dealer: CaseDealer, text: string, attachment: ContentPart | undefined,
+    source: 'whatsappText' | 'writtenDocument', evidenceIds: string[],
+  ): Promise<CaseState> {
+    this.checkBudget(state);
+    const req = this.requireRequirement(state);
+    const r = await extractQuote(this.x.llm, text, linesForQuote(req), source, attachment);
+    const events: Ev[] = [this.usage('quote extraction', r)];
+    if (r.value.isQuote) {
+      const a = assembleQuote(r.value, { requirement: req, dealer, quoteId: this.cases.newId('q'), source, evidenceIds });
+      if (a.quote) events.push({ type: 'quote.recorded', quote: a.quote });
+      if (a.missing.length) events.push({ type: 'quote.followup', dealerId: dealer.dealerId, missing: [...a.missing], evidenceId: evidenceIds[evidenceIds.length - 1] });
+      if (a.upiId) events.push({ type: 'payee.recorded', dealerId: dealer.dealerId, upiId: a.upiId, evidenceId: evidenceIds[evidenceIds.length - 1] });
+    } else if (r.value.upiId) {
+      events.push({ type: 'payee.recorded', dealerId: dealer.dealerId, upiId: r.value.upiId.value, evidenceId: evidenceIds[evidenceIds.length - 1] });
+    }
+    return this.cases.dispatch(caseId, actor, events);
+  }
+
+  private async dealerWrittenText(state: CaseState, dealerId: string): Promise<string> {
+    const items = Object.values(state.evidence)
+      .filter((e) => e.dealerId === dealerId && e.kind === 'dealerMessage' && e.mimeType?.startsWith('text/'))
+      .sort((a, b) => a.at.localeCompare(b.at));
+    const texts = await Promise.all(items.map(async (e) => new TextDecoder().decode(await this.cases.readEvidence(state, e.evidenceId))));
+    return texts.join('\n---\n');
+  }
+
+  private async loadForActor(caseId: string, actor: Actor): Promise<CaseState> {
+    if (actor.kind === 'system') {
+      const chain = await this.repo.loadChain(caseId);
+      if (!chain.length) throw new AppError('NOT_FOUND', 'Case not found', 'Check the case');
+      const owner = (chain[0].payload as { event: { ownerId: string } }).event.ownerId;
+      return this.cases.get(caseId, { kind: 'buyer', userId: owner });
+    }
+    return this.cases.get(caseId, actor);
+  }
+
+  private async byToken(token: string): Promise<{ state: CaseState; caseId: string }> {
+    if (!/^[A-Za-z0-9_-]{40,64}$/.test(token)) throw new AppError('NOT_FOUND', 'Agreement link is invalid', 'Use the link exactly as received');
+    const th = await tokenHash(token);
+    const hit = (await this.repo.findIndex('agreementToken', th))[0];
+    if (!hit) throw new AppError('NOT_FOUND', 'Agreement link is invalid', 'Use the link exactly as received');
+    const state = await this.loadForActor(hit.caseId, { kind: 'system', component: 'public-agreement' });
+    if (!state.agreement || state.agreement.tokenHash !== th) throw new AppError('NOT_FOUND', 'Agreement link is invalid', 'Use the link exactly as received');
+    return { state, caseId: hit.caseId };
+  }
+
+  private requireRequirement(state: CaseState): Requirement {
+    if (!state.requirement) throw new AppError('INVALID_TRANSITION', 'Confirm the requirement first', 'Finish the specification questions');
+    return state.requirement;
+  }
+
+  private checkBudget(state: CaseState): void {
+    if (state.llmTokensUsed >= this.limits.llmTokenBudgetPerCase) {
+      throw new AppError('LIMIT_EXCEEDED', 'AI usage limit for this case reached', 'Continue by answering questions directly, or start a new case');
+    }
+  }
+
+  private usage(purpose: string, r: ExtractResult<unknown>): Ev {
+    return { type: 'llm.used', purpose, inputTokens: r.usage.inputTokens, outputTokens: r.usage.outputTokens };
+  }
+}
+
+// ---------- pure helpers ----------
+
+function dedupeResults(results: SearchResult[]): SearchResult[] {
+  const seen = new Set<string>();
+  return results.filter((r) => (seen.has(r.url) ? false : (seen.add(r.url), true)));
+}
+
+function dealerEvidenceIds(state: CaseState, dealerId: string): string[] {
+  return Object.values(state.evidence).filter((e) => e.dealerId === dealerId && e.kind === 'dealerMessage').map((e) => e.evidenceId);
+}
+
+export function linesForQuote(req: Requirement): LineForQuote[] {
+  return req.lines.map((l) => ({ lineId: l.lineId, itemName: l.itemName, quantity: l.quantity, specs: l.specs.map((s) => ({ key: s.key, label: s.label, value: s.value! })) }));
+}
+
+/** RFQ template parameters: {{1}} buyer, {{2}} items with specs and quantities, {{3}} delivery city. */
+export function rfqParams(state: CaseState, req: Requirement): string[] {
+  const items = req.lines.map((l) => `${l.quantity} ${l.unit} ${l.itemName} (${l.specs.map((s) => `${s.label}: ${s.value}`).join(', ')})`).join('; ');
+  return [state.buyer.businessName, items.slice(0, 900), state.buyer.city];
+}
+
+export function renderRfq(p: readonly string[]): string {
+  return `Namaste, this is FindMyDeal, an AI assistant requesting a quotation on behalf of ${p[0]}. Required: ${p[1]}. Delivery to ${p[2]}. Please reply with price per piece, whether GST is extra, transport charges, delivery days and payment terms.`;
+}
+
+export function confirmationText(state: CaseState, req: Requirement, q: Quote, code: string): string {
+  const lines = q.lines.map((l) => {
+    const rl = req.lines.find((x) => x.lineId === l.lineId)!;
+    return `${rl.quantity} ${rl.itemName} at ${formatInr(l.unitPricePaise)} per ${rl.unit}`;
+  });
+  const freight = q.freight.kind === 'included' ? 'transport included' : q.freight.kind === 'charged' ? `transport ${formatInr(q.freight.amountPaise)}` : 'transport not discussed';
+  return [
+    `Namaste ${q.dealer.name}, as discussed on the call with FindMyDeal for ${state.buyer.businessName}:`,
+    ...lines.map((l) => `- ${l}`),
+    `- GST ${q.priceBasis === 'inclusiveOfGst' ? 'included' : 'extra'}, ${freight}`,
+    `- Delivery in ${q.deliveryDays} days; payment: ${describePayment(q.payment)}`,
+    `If this is correct, reply: CONFIRM ${code}. If anything is different, reply with the correct terms.`,
+  ].join('\n');
+}
+
+function toContentPart(body: Uint8Array, mimeType: string, filename: string): ContentPart {
+  if (mimeType === 'application/pdf') return { document: { format: 'pdf', name: filename.replace(/[^A-Za-z0-9 ()[\]-]/g, ' ').slice(0, 50).trim() || 'document', bytes: body } };
+  const format = ({ 'image/jpeg': 'jpeg', 'image/png': 'png', 'image/webp': 'webp' } as const)[mimeType as 'image/jpeg'];
+  if (!format) throw new AppError('VALIDATION', `Unsupported file type ${mimeType}`, 'Upload a JPEG, PNG, WebP image or a PDF');
+  return { image: { format, bytes: body } };
+}

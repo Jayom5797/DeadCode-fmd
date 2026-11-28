@@ -1,0 +1,67 @@
+import { Claim, Quote, Requirement, rupeesToPaise } from '@findmydeal/core';
+import { QuoteExtraction } from '../interpretation/extractors';
+import { CaseDealer, DEALER_CLAIM_PREFIX } from '../session/caseState';
+
+export interface AssemblyContext {
+  readonly requirement: Requirement;
+  readonly dealer: CaseDealer;
+  readonly quoteId: string;
+  readonly source: Quote['source'];
+  readonly evidenceIds: readonly string[];
+}
+
+export interface Assembly {
+  /** Complete quote, or null when price, GST basis, delivery or payment is missing. */
+  readonly quote: Quote | null;
+  /** Human-readable fields still needed from the dealer. Freight alone does not block a quote. */
+  readonly missing: readonly string[];
+  readonly upiId: string | null;
+}
+
+/** Turns grounded extraction into a core Quote. Written sources count as dealer-confirmed; calls do not. */
+export function assembleQuote(x: QuoteExtraction, ctx: AssemblyContext): Assembly {
+  const missing: string[] = [];
+  const lines = ctx.requirement.lines.map((rl) => {
+    const xl = x.lines.find((l) => l.lineId === rl.lineId);
+    if (!xl || xl.unitPriceRupees === null) missing.push(`price for ${rl.itemName}`);
+    return {
+      lineId: rl.lineId,
+      unitPricePaise: xl && xl.unitPriceRupees !== null ? rupeesToPaise(xl.unitPriceRupees) : null,
+      offeredSpecs: Object.fromEntries(rl.specs.map((s) => [s.key, xl?.offeredSpecs.find((o) => o.key === s.key)?.value ?? null])),
+    };
+  });
+  if (!x.priceBasis) missing.push('whether GST is included or extra');
+  if (!x.deliveryDays) missing.push('delivery time in days');
+  if (!x.payment) missing.push('payment terms');
+  if (!x.freight) missing.push('transport / freight charges');
+
+  const complete = lines.every((l) => l.unitPricePaise !== null) && x.priceBasis && x.deliveryDays && x.payment;
+  const quote = complete ? Quote.parse({
+    quoteId: ctx.quoteId,
+    dealer: { dealerId: ctx.dealer.dealerId, name: ctx.dealer.name, city: ctx.dealer.city, stateCode: ctx.dealer.stateCode },
+    lines,
+    priceBasis: x.priceBasis!.value,
+    freight: !x.freight ? { kind: 'unknown' } : x.freight.kind === 'included' ? { kind: 'included' } : { kind: 'charged', amountPaise: rupeesToPaise(x.freight.amountRupees!) },
+    deliveryDays: x.deliveryDays!.value,
+    payment: { advancePercent: x.payment!.advancePercent, balanceDue: x.payment!.balanceDue, ...(x.payment!.netDays ? { netDays: x.payment!.netDays } : {}) },
+    source: ctx.source,
+    confirmation: ctx.source === 'callTranscript' ? 'unconfirmed' : 'dealerConfirmedInWriting',
+    evidenceIds: [...ctx.evidenceIds],
+  }) : null;
+  return { quote, missing, upiId: x.upiId?.value ?? null };
+}
+
+/** What the dealer said on a call, as claims for the commitment check. */
+export function claimsFromCall(x: QuoteExtraction, dealerId: string, evidenceId: string, at: string, newId: () => string): Claim[] {
+  const base = { quoteId: `${DEALER_CLAIM_PREFIX}${dealerId}`, source: { kind: 'call' as const, evidenceId, at } };
+  const claims: Claim[] = [];
+  for (const l of x.lines) if (l.unitPriceRupees !== null) claims.push({ ...base, claimId: newId(), field: 'unitPrice', lineId: l.lineId, valuePaise: rupeesToPaise(l.unitPriceRupees) });
+  if (x.deliveryDays) claims.push({ ...base, claimId: newId(), field: 'deliveryDays', days: x.deliveryDays.value });
+  if (x.freight) {
+    claims.push({ ...base, claimId: newId(), field: 'freight', freight: x.freight.kind === 'included' ? { kind: 'included' } : { kind: 'charged', amountPaise: rupeesToPaise(x.freight.amountRupees!) } });
+  }
+  if (x.payment) {
+    claims.push({ ...base, claimId: newId(), field: 'payment', payment: { advancePercent: x.payment.advancePercent, balanceDue: x.payment.balanceDue, ...(x.payment.netDays ? { netDays: x.payment.netDays } : {}) } });
+  }
+  return claims.map((c) => Claim.parse(c));
+}
