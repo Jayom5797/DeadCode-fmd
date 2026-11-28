@@ -7,6 +7,7 @@ Voice-first procurement agent for Indian small businesses. A buyer speaks an inc
 | Path | Contents |
 |---|---|
 | `prototype/` | Static clickable prototype. Open `prototype/index.html` in Chrome or Edge. All data is fictional. |
+| `core/` | `@findmydeal/core`: deterministic domain logic (schemas, money, GST, landed cost, comparison, commitment check, ledger). `cd core && npm ci && npx projen build` |
 | `infra/` | AWS CDK app (TypeScript, projen) and operations tooling |
 | `docs/ROADMAP.md` | Phases, scope and external dependencies |
 | `docs/ARCHITECTURE.md` | Stack decision, layers, hard rules |

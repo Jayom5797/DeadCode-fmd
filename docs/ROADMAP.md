@@ -1,83 +1,68 @@
 # FindMyDeal Roadmap
 
-Voice-first procurement agent for Indian small businesses. A buyer speaks an incomplete bulk requirement; FindMyDeal confirms specifications, collects real supplier quotes over WhatsApp, helps negotiate, checks that what suppliers said matches what they quoted, and produces an evidence-backed deal record. The buyer approves every outbound message and the final deal. FindMyDeal never places an order or moves money by itself.
+## Product
 
-Reference scenario for every phase: a welding-shop owner buying hinges and handles for 100 safety doors.
+An autonomous procurement agent for Indian small businesses, with the buyer approving key decisions.
 
-## Scope rules
+1. Buyer says what they need ("I need bolts").
+2. FindMyDeal researches online which specifications define that item, with a source for each.
+3. It asks the buyer for those specs, an old bill, or a photo of where the part is used.
+4. It works out the exact requirement and resolves every discrepancy with the buyer.
+5. It finds dealers nearby (map search plus the buyer's own dealers).
+6. A calling agent contacts dealers. Written quotes are requested where available; otherwise the agent discusses on the call and builds the quote from the conversation.
+7. Every verbal quote is sent back to the dealer on WhatsApp for written confirmation.
+8. Transport cost is captured from the dealer, or estimated from distance and labelled as an estimate.
+9. FindMyDeal compares total landed cost, spec match and delivery, and recommends the best deal.
+10. It sends the chosen dealer a short electronic agreement; dealer accepts by OTP.
+11. Every step, message, call and number is kept in a tamper-evident deal ledger.
 
-- Real where a judge can verify it live: voice, understanding, WhatsApp quotes, commitment check, ledger, payment link.
-- Simulated only where reality needs approvals we cannot get in time, and labelled as simulated in the UI.
-- Out of scope: autonomous phone calls to suppliers, e-signature, inventory, accounting, delivery tracking.
-
-## What makes it stand out
-
-1. **Judge as supplier.** A judge receives our RFQ on their own WhatsApp, replies in Hinglish, and sees the quote parsed into the comparison table within seconds.
-2. **Commitment check on real messages.** Claims (price, delivery, payment, freight) are extracted from each supplier message and diffed deterministically against the final quote.
-3. **Tamper-evident deal ledger.** Every evidence item is SHA-256 hash-chained and stored in S3 Object Lock; a "Verify ledger" action recomputes the chain.
-4. **India data residency.** All data in ap-south-1; LLM calls use India-only Bedrock inference profiles (`in.anthropic.*`).
-5. **Indian-language voice.** Hindi, Marathi, English and Hinglish, with a published accuracy benchmark instead of a claim.
-6. **Paytm advance payment.** After approval, the buyer can generate a Paytm payment link for the supplier's advance. Approval and payment stay separate buyer actions.
+The buyer approves: the confirmed spec, the negotiation mandate (target and walk-away price), the chosen deal, and the agreement. FindMyDeal never pays or signs on the buyer's behalf.
 
 ## Phases
 
-Each phase ends with a demo-able increment and a written exit check.
+### Phase 0: Core (in progress)
+- Destroy tooling, tagging, foundation stack. **Done.**
+- `core/` package: Zod schemas, money in paise, GST (CGST+SGST vs IGST), landed cost, spec comparison, offer scoring and recommendation, commitment check, hash-chained ledger.
+- **Exit:** tests reproduce the prototype totals and cover every rejection path.
 
-### Phase 0: Foundations
-- Git repo, monorepo layout, projen CDK app (TypeScript), CI checks (lint, typecheck, tests).
-- Shared Zod schemas for request, specification, quote, claim, ledger entry.
-- Deterministic domain core: landed cost, GST (intra/inter-state), spec match, offer scoring. Ported from the prototype and unit-tested.
-- Base AWS stack in ap-south-1: S3 (GOVERNANCE Object Lock), DynamoDB, budget alarm.
-- One-click full destroy: `fmd:status`, `fmd:destroy`, Kiro hook button, tests that forbid retained resources (see `OPERATIONS.md`). **Done.**
-- **Exit:** `npx projen build` passes; a deploy then `fmd:destroy` leaves zero tagged resources; domain tests reproduce the prototype numbers.
+### Phase 1: Requirement intelligence
+- Voice in (benchmark-selected STT), typed fallback.
+- Spec research agent: web search API, reads sources, produces a spec checklist; specs without a cited source are dropped.
+- Bill / photo extraction (Textract, Bedrock vision); values start as "needs confirmation".
+- Clarification one question at a time; deterministic discrepancy detection across sources.
+- **Exit:** "I need hinges for 100 safety doors" ends as a fully confirmed, sourced spec.
 
-### Phase 1: Voice and requirement capture
-- React (Vite, TypeScript) frontend, mobile-first, ported from the prototype design.
-- Cognito phone-OTP sign-in.
-- Amazon Transcribe streaming (hi-IN, en-IN); Marathi path verified in a spike, fallback decided from the benchmark.
-- Bedrock (India profile) turns transcript into a Zod-validated `PurchaseRequest`; invalid output is rejected, never repaired silently.
-- Upload door photo or invoice to S3; Textract for invoices, Bedrock vision for photos. Extracted values start as "Needs confirmation".
-- One-question-at-a-time clarification driven by deterministic missing-field rules.
-- **Exit:** a spoken Hinglish request ends as a fully confirmed specification stored in DynamoDB.
+### Phase 2: Dealer discovery
+- Google Places text search near the buyer; buyer's own dealer list; dedupe; dealer records with source.
+- **Exit:** a real list of nearby dealers with phone numbers and the source of each.
 
-### Phase 2: Real supplier quotes over WhatsApp
-- Supplier directory: buyer-added contacts plus a small seeded, consenting test set.
-- AWS End User Messaging Social: approved RFQ template, inbound webhook via SNS to Lambda.
-- Bedrock extracts quote fields from free-text replies; deterministic validator flags anything missing or ambiguous.
-- Step Functions purchase workflow waits for replies with timeouts and reminders.
-- **Exit:** a real WhatsApp reply from a test phone appears as a validated quote in the comparison table.
+### Phase 3: Written outreach
+- WhatsApp RFQ (AWS End User Messaging Social), inbound replies, quote extraction from text, PDF and photos.
+- "Please confirm" loop that turns any quote into a dealer-confirmed written quote.
+- **Exit:** a real WhatsApp reply becomes a validated, dealer-confirmed quote.
 
-### Phase 3: Negotiation assist and commitment check
-- Buyer sets a mandate (target price, walk-away price, must-have terms).
-- FindMyDeal drafts counteroffers; the buyer approves each one before it is sent.
-- Claim extraction per message; deterministic diff of call/chat claims vs final quote; mismatches block finalisation until resolved.
-- Comparison by total landed cost, spec match and delivery, with a visible reason.
-- **Exit:** a planted delivery mismatch (3 days in chat, 5 in quote) is detected from real messages and blocks approval.
+### Phase 4: Calling agent
+- Spike: pick telephony provider (Exotel / Plivo / Amazon Connect) and speech stack; legal check on automated B2B calls.
+- Live calls with AI disclosure, buyer mandate, human takeover; quote extracted from transcript, then confirmed on WhatsApp.
+- **Exit:** an AI call to a test dealer produces a quote that the dealer confirms in writing.
 
-### Phase 4: Deal ledger, agreement and payment
-- Hash-chained evidence ledger in S3 Object Lock; verify action.
-- Purchase-agreement PDF generated server-side, marked unsigned.
-- Explicit buyer approval recorded as a ledger entry.
-- Paytm payment link for the advance (staging credentials), buyer-initiated, status via webhook.
-- **Exit:** approved deal has a verifiable ledger, a PDF, and a staging payment link whose status updates.
+### Phase 5: Decide and close
+- Comparison with freight estimates (Google Routes distance × named rate, labelled estimate).
+- Agreement generation; WhatsApp link; dealer OTP acceptance; buyer approval; optional Paytm advance link.
+- **Exit:** a deal goes from recommendation to dealer-accepted agreement with a verifiable ledger.
 
-### Phase 5: Hardening and demo
-- Observability (CloudWatch dashboards, alarms), per-user rate limits, LLM cost caps.
-- DPDP consent screens and data-deletion path; AI disclosure in every supplier message.
-- Load and failure tests: supplier never replies, garbled audio, invalid LLM output, payment failure.
-- Demo script, seeded data, fallback recording of the live demo.
-- **Exit:** full scenario runs end to end on a phone in under 5 minutes, twice in a row.
+### Phase 6: Hardening
+- Observability, cost caps, rate limits, DPDP consent, failure drills (no reply, bad audio, invalid LLM output, payment failure).
 
-### Later (not in competition scope)
-- Amazon Connect supplier calls with consent and buyer-approved scripts.
-- Aadhaar eSign; Paytm Mini App distribution; supplier-side app.
+## Decisions and dependencies (owner)
 
-## External dependencies (need a human, start now)
-
-| Dependency | Needed by | Lead time | Owner |
-|---|---|---|---|
-| Meta Business account + WhatsApp Business number linked to AWS End User Messaging Social (ap-south-1) | Phase 2 | days (business verification, template approval) | You |
-| RFQ and counteroffer message templates approved by Meta | Phase 2 | 1 to 2 days | You, after we draft them |
-| Paytm Payment Gateway merchant staging credentials (MID, key) | Phase 4 | days | You |
-| Bedrock model access for `in.anthropic.claude-sonnet-5` and `in.anthropic.claude-haiku-4-5` in ap-south-1 | Phase 1 | minutes | You (console) |
-| 3 to 5 test phones willing to act as suppliers | Phase 2 | none | You |
+| Item | Needed by | Status |
+|---|---|---|
+| Web search API (Tavily / Brave / Google Programmable Search) | Phase 1 | Open |
+| Google Maps Platform key (Places, Routes) with billing | Phase 2 | Open |
+| Meta Business + WhatsApp Business number linked to AWS | Phase 3 | Open, days of lead time |
+| Telephony provider with Indian KYC for outbound calls | Phase 4 | Open, days to weeks |
+| Legal view on automated B2B quote calls (TRAI) and the agreement template | Phase 4–5 | Open |
+| Approval for first always-on resource (call media server) | Phase 4 | Open |
+| Paytm PG staging credentials | Phase 5 | Open |
+| Bedrock India-profile model access | Phase 1 | Verified available in ap-south-1 |

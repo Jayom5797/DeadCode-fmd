@@ -85,14 +85,13 @@ Recommendation: rewrite `product.md`, `tech.md` and `structure.md` for FindMyDea
 
 ```
 /prototype        static clickable prototype (reference only)
+/core             @findmydeal/core: domain layer (pure TypeScript, Zod), used by infra handlers and frontend
 /infra            projen CDK app
   src/main.ts
   src/stacks/
   src/constructs/<Construct>.ts + <construct>/handler/
   src/config.ts   project tag, stack prefix, account/region
   src/ops/        fmd:status and fmd:destroy tooling
-  src/domain/     deterministic planning layer (pure TypeScript)
-  src/schemas/    Zod schemas shared with the frontend
   test/
 /frontend         React app (Phase 1)
 /docs             roadmap, architecture, decisions
