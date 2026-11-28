@@ -1,98 +1,62 @@
 # FindMyDeal Architecture
 
-## Stack decision
+## Stack as built
 
-| Concern | Choice | Why |
+| Concern | Choice | Notes |
 |---|---|---|
-| Region | AWS ap-south-1 (Mumbai) | Indian data residency |
-| Infrastructure | AWS CDK v2, TypeScript, managed by projen | Workspace CDK steering |
-| API | API Gateway (HTTP + WebSocket) and Lambda (`NodejsFunction`, Node.js 22) | Serverless, pay per use |
-| Workflow | AWS Step Functions (standard) | Purchases wait hours for supplier replies |
-| Data | DynamoDB (single table) | Serverless, per-purchase access pattern |
-| Evidence | S3 with Object Lock (GOVERNANCE mode, 1-day retention in dev/demo) + SHA-256 hash chain | Tamper-evident ledger that `fmd:destroy` can still delete. COMPLIANCE mode only for a real production stage. |
-| Validation | Zod schemas shared by frontend and backend | Workspace tech steering |
-| Speech to text | **Undecided.** Behind a `SpeechToText` adapter interface. Chosen by a Phase 1 benchmark (see "Voice candidates") | No provider lock-in; decision from measured accuracy on our own clips |
-| Speech output | **Undecided.** Behind a `TextToSpeech` adapter. Browser `speechSynthesis` until the benchmark picks one | Spoken replies are short; text is always shown |
-| Understanding | Amazon Bedrock, India profiles `in.anthropic.claude-haiku-4-5-20251001-v1:0` (default) and `in.anthropic.claude-sonnet-5` (hard cases) | Verified available in ap-south-1 |
-| Documents | Amazon Textract (invoices), Bedrock vision (door photos) | |
-| Messaging | AWS End User Messaging Social (WhatsApp) | Native AWS, webhook via SNS |
-| Auth | Amazon Cognito, phone OTP | Owners use phones, not email |
-| Payments | Paytm Payment Gateway payment links (staging first) | Buyer-initiated advance payment |
-| Frontend | React + Vite + TypeScript, CSS modules, S3 + CloudFront | Workspace React steering |
+| Region | AWS ap-south-1 (Mumbai) | Data at rest in India |
+| Infrastructure | AWS CDK v2 (TypeScript, projen) in `infra/` | Two stacks: `FindMyDeal-Foundation-dev` (data), `FindMyDeal-App-dev` (app) |
+| Web app | React 19 + Vite, S3 + CloudFront, API on the same origin at `/api/*` | `frontend/`. CSP, HSTS, frame-deny headers |
+| Sign-in | Amazon Cognito user pool, email + password, Lite plan | Phone OTP pending DLT sender registration |
+| API | API Gateway HTTP API (JWT authorizer, throttled) → one Lambda (Node.js 22, ARM) | Public dealer routes `/api/public/*` use an unguessable token instead of sign-in |
+| Dealer replies | AWS End User Messaging Social (WhatsApp) → SNS → Lambda, dead-letter queue | Text, photo and PDF quotes |
+| Case state | Event-sourced ledger in DynamoDB (on-demand), SHA-256 hash chain | Every change is a validated event; state is the replay. No Step Functions: waits for dealers are buyer-driven, not timers |
+| Evidence | S3 with Object Lock (GOVERNANCE, 1 day), SHA-256 per file | Transcripts, web sources, uploads, dealer messages, calls, agreements, acceptances |
+| Understanding | Amazon Bedrock Converse with one forced tool, temperature 0 | Model: `apac.amazon.nova-pro-v1:0` now; `in.anthropic.claude-haiku-4-5` once approved (PENDING #6) |
+| Speech-to-text | Sarvam Saaras v4 (codemix mode), browser speech fallback | Decided by `bench:voice` on real clips |
+| Spoken replies | Browser speech synthesis, opt-in | Text is always on screen |
+| Web research | Tavily search API | Specs kept only with verbatim evidence from a cited page |
+| Dealer discovery | Google Places (New) Text Search; freight distance via Routes API | Plus buyer-added dealers |
+| Calls | `Telephony` port, unconfigured | Provider pending (PENDING #8) |
+| Payment | UPI intent link to the dealer's own UPI ID | Opens in Paytm or any UPI app. FindMyDeal never holds money |
+| Validation | Zod at every boundary | Shared types `core` → `backend` → `frontend` |
+| Monitoring | AWS Budgets (Project tag), CloudWatch alarms → SNS | `OPERATIONS.md` |
 
-## Voice candidates (Phase 1 benchmark)
+## Packages
 
-Speech-to-text accuracy on Hinglish and Marathi decides the product; text-to-speech is secondary.
-Benchmark: 20+ recorded clips (Hinglish, Hindi, Marathi) containing domain terms (hinge, D-handle, 100 mm, SS 304, quantities). Measure word error rate, latency, cost per minute, and where audio is processed.
-
-| Candidate | Type | Languages (per vendor docs) | Runs where | Notes |
-|---|---|---|---|---|
-| Sarvam Saarika / Saaras | Paid API, ₹100 free credits | 11 Indian languages incl. Marathi, code-mixed | Sarvam cloud | Easiest to integrate; not free at volume |
-| AI4Bharat IndicConformer 600M (MIT) / Indic-Transcribe | Open weights | 22+ Indian languages incl. Marathi | Self-hosted server | Python/PyTorch or ONNX; needs CPU/GPU compute we pay for. Indic-Transcribe licence UNVERIFIED |
-| Shunya Labs zero-stt-hinglish (Whisper-medium based) | Open weights, ONNX | Hinglish only | Browser via Transformers.js | No Marathi; large download for phones. Licence UNVERIFIED |
-| Amazon Transcribe | AWS managed | hi-IN, en-IN streaming; mr-IN streaming marked with a footnote | AWS | Baseline. Marathi streaming in ap-south-1 UNVERIFIED |
-
-| TTS candidate | Notes |
-|---|---|
-| Browser `speechSynthesis` | Free, zero infra; voice quality depends on the device |
-| Sarvam Bulbul | Paid API (₹20 per 10K characters on v4 Flash per Sarvam pricing page); 11 languages incl. Marathi |
-| AI4Bharat Indic Parler-TTS | Open weights, 21 languages incl. Marathi; needs GPU server for low latency |
-| Kokoro-82M | Rejected: Hindi voices graded C on minutes of data, no Marathi (hexgrad VOICES.md) |
+```
+core/       @findmydeal/core      pure domain: schemas, money, GST, landed cost, scoring, commitment check, ledger
+backend/    @findmydeal/backend   session, interpretation, validation, planning, adapters, HTTP router
+frontend/   React app             buyer workspace and dealer agreement page
+infra/      CDK app               stacks, constructs, Lambda handlers, fmd:status / fmd:destroy
+prototype/  static clickable prototype (reference only)
+```
 
 ## Layers
 
-The workspace `structure.md` layering applies, mapped to this product. Dependencies flow downward only.
+| # | Layer | Where |
+|---|---|---|
+| 1 | UI | `frontend/src` (displays what the API returns; computes nothing that decides an outcome) |
+| 2 | Session / state | `backend/src/session` (events, reducer, case service: verify chain, replay, append atomically) |
+| 3 | Interpretation | `backend/src/interpretation` (LLM extraction into Zod schemas; every quote and number grounded in the source text) |
+| 4 | Validation | `backend/src/validation` (next question, discrepancies, quote assembly, call claims) |
+| 5 | Domain logic | `core/src` and `backend/src/planning` (pure: GST, landed cost, scoring, negotiation policy, OTP, UPI link, agreement text) |
+| 6 | Adapters | `backend/src/adapters` (Bedrock, DynamoDB, S3, WhatsApp, Sarvam, Tavily, Google Maps, telephony) |
+| 7 | Explanation / audit | ledger, evidence store, agreement, recommendation reasons |
 
-| # | Layer | FindMyDeal responsibility | Knows about |
-|---|---|---|---|
-| 1 | UI | Voice capture, screens, buyer approvals | API contracts only |
-| 2 | Session / context | Purchase state, explicit and serializable, stored in DynamoDB | Schemas |
-| 3 | Intent | LLM turns speech, text, images and supplier messages into structured objects | Natural language, never prices or execution |
-| 4 | Validation | Zod schemas, missing/ambiguous field rules, clarification questions | Schemas |
-| 5 | Planning | Deterministic landed cost, GST, spec match, scoring, commitment diff | Numbers and rules, never natural language |
-| 6 | Execution | WhatsApp, Paytm, Transcribe, S3 adapters | External APIs, never user intent |
-| 7 | Explanation | Ledger entries, recommendation reasons, agreement PDF | Planning output and evidence |
+## How hallucination is prevented
 
-## Hard rules
+1. The model only fills a forced tool schema; output that fails Zod is rejected (one retry with the problems, then a visible error).
+2. Every extracted value carries a verbatim `quote` that must appear in the source text after normalisation; numbers must appear in their quote.
+3. Quantities are never taken from the model: `countsFor()` reads a number only when it directly precedes the item word. "100 doors ke liye hinges" leaves hinge quantity unknown and asks.
+4. Researched specs are kept only if their evidence sentence is verbatim in the cited web page; dropped specs are counted and shown.
+5. Values from bills and photos are "needs confirmation" until the buyer confirms them; conflicting sources block the requirement until resolved.
+6. Money, GST, totals, scores, recommendations and counter-offers are deterministic code in layers 4–5.
 
-- The LLM only produces structured, schema-validated objects (requests, quote fields, claims) and short summaries. It never decides a price, a recommendation, or whether to send anything.
-- Invalid LLM output is rejected and surfaced. No silent repair, no fallback defaults.
-- Every outbound supplier message and the final deal need an explicit buyer action.
-- No money moves without a separate buyer action on Paytm.
-- Every extracted value carries its source (evidence id) and status: confirmed, needs confirmation, missing.
-- All defaults (GST rate, scoring weights, timeouts) are explicit constants in code.
-- All AWS resources are CDK-managed, tagged `Project=FindMyDeal`, never retained on delete, and never always-on billed. See `OPERATIONS.md`.
+## Buyer control
 
-## Steering conflicts and resolution
+Nothing leaves the system without a buyer action for that step: quote requests, follow-ups, counter-offers, confirmation requests, AI calls, the agreement and the payment link. A quote heard only on a call cannot be approved until the dealer confirms it in writing ("CONFIRM <code>"), and any difference between what was said and what was written blocks approval until the buyer resolves it.
 
-The workspace `product.md`, `tech.md` and `structure.md` were written for a MongoDB natural-language query product. Applied to FindMyDeal:
+## Steering rules
 
-| Steering rule | Resolution |
-|---|---|
-| Product identity: MongoDB investigation interface | Does not apply; FindMyDeal product identity is in `ROADMAP.md` |
-| LLM never generates executable queries, only structured intent | Applies, generalised: LLM output is structured data only |
-| Deterministic, code-owned execution; loud failures; no best-guess execution | Applies as written |
-| Read-only system | Replaced by: no action outside the app without explicit buyer approval |
-| Backend Node.js + Express | Node.js on Lambda; no Express (API Gateway routes) |
-| DB: MongoDB aggregation only | Replaced by DynamoDB |
-| Browser integration: Chrome extension MV3 | Does not apply |
-| CDK, TypeScript, React, testing, security, git steering | Apply as written |
-| Python steering | Applies only if a Python Lambda is added |
-
-Recommendation: rewrite `product.md`, `tech.md` and `structure.md` for FindMyDeal so future sessions are not steered toward MongoDB. Pending owner approval.
-
-## Repository layout
-
-```
-/prototype        static clickable prototype (reference only)
-/core             @findmydeal/core: domain layer (pure TypeScript, Zod), used by infra handlers and frontend
-/infra            projen CDK app
-  src/main.ts
-  src/stacks/
-  src/constructs/<Construct>.ts + <construct>/handler/
-  src/config.ts   project tag, stack prefix, account/region
-  src/ops/        fmd:status and fmd:destroy tooling
-  test/
-/frontend         React app (Phase 1)
-/docs             roadmap, architecture, decisions
-```
+The workspace steering files are project-agnostic. This document maps their layers; `PENDING.md` lists everything marked UNVERIFIED or waiting on the owner.

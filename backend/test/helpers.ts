@@ -1,6 +1,7 @@
 import { Maps, PlaceCandidate } from '../src/adapters/maps';
 import { SpeechToText } from '../src/adapters/speech';
 import { MemoryCaseRepository, MemoryEvidenceStore } from '../src/adapters/storage';
+import { CallRequest } from '../src/adapters/telephony';
 import { WebSearch } from '../src/adapters/webSearch';
 import { Messenger } from '../src/adapters/whatsapp';
 import { Limits, ProcurementService } from '../src/app/procurement';
@@ -8,7 +9,6 @@ import { AppError } from '../src/errors';
 import { SearchResult } from '../src/interpretation/extractors';
 import { ExtractRequest, ExtractResult, StructuredLlm } from '../src/interpretation/llm';
 import { CaseService } from '../src/session/caseService';
-import { CallRequest } from '../src/adapters/telephony';
 import { Clock, IdGenerator } from '../src/session/ports';
 
 /** Returns scripted outputs per purpose but enforces the real schema and grounding checks. */

@@ -3,8 +3,8 @@ import {
 } from '@findmydeal/core';
 import { Maps, PlaceCandidate, stateCodeFor } from '../adapters/maps';
 import { SpeechToText, Transcription } from '../adapters/speech';
-import { WebSearch } from '../adapters/webSearch';
 import { Telephony } from '../adapters/telephony';
+import { WebSearch } from '../adapters/webSearch';
 import { Messenger } from '../adapters/whatsapp';
 import { AppError } from '../errors';
 import {

@@ -30,6 +30,8 @@ export interface DeployTarget {
   /** API Gateway throttling for the whole API (requests/second, burst). */
   readonly apiRateLimit: number;
   readonly apiBurstLimit: number;
+  /** Monthly cost alert for Project=FindMyDeal, USD (owner suggested about ₹5,000). */
+  readonly monthlyBudgetUsd: number;
   readonly whatsapp: WhatsAppSettings;
 }
 
@@ -46,6 +48,7 @@ export const DEV: DeployTarget = {
   llmTokenBudgetPerCase: 200_000,
   apiRateLimit: 20,
   apiBurstLimit: 40,
+  monthlyBudgetUsd: 60,
   whatsapp: {},
 };
 

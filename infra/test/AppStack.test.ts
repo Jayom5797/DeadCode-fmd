@@ -78,6 +78,16 @@ describe('AppStack', () => {
     t.hasResourceProperties('AWS::SNS::Subscription', { Protocol: 'lambda', RedrivePolicy: Match.anyValue() });
     t.hasResourceProperties('AWS::Lambda::EventInvokeConfig', { MaximumRetryAttempts: 2 });
     t.resourceCountIs('AWS::SQS::Queue', 1);
+    t.resourceCountIs('AWS::SNS::Topic', 2);
+  });
+
+  test('monitoring: project-tag budget and alarms notify the alerts topic', () => {
+    t.hasResourceProperties('AWS::Budgets::Budget', {
+      Budget: Match.objectLike({ BudgetLimit: { Amount: DEV.monthlyBudgetUsd, Unit: 'USD' }, CostFilters: { TagKeyValue: ['user:Project$FindMyDeal'] } }),
+      NotificationsWithSubscribers: Match.arrayWith([Match.objectLike({ Notification: Match.objectLike({ Threshold: 100, NotificationType: 'FORECASTED' }) })]),
+    });
+    t.resourceCountIs('AWS::CloudWatch::Alarm', 3);
+    t.hasResourceProperties('AWS::CloudWatch::Alarm', { MetricName: 'ApproximateNumberOfMessagesVisible', Threshold: 1 });
   });
 
   test('sign-in: email, Lite plan, no client secret', () => {

@@ -1,30 +1,37 @@
 # FindMyDeal
 
-Voice-first procurement agent for Indian small businesses. A buyer speaks an incomplete bulk requirement; FindMyDeal confirms the specification, collects supplier quotes, helps negotiate, checks that what suppliers said matches what they quoted, and produces an evidence-backed deal record. The buyer approves every step. FindMyDeal never places an order or moves money by itself.
+Voice-first procurement agent for Indian small businesses. A buyer says what they need in Hindi, Marathi, English or Hinglish. FindMyDeal researches which specifications matter, confirms them with the buyer (from answers, old bills or photos), finds dealers nearby, requests quotes on WhatsApp, reads written and verbal quotes, compares true landed cost including GST and freight, checks that what dealers said matches what they wrote, and closes with an electronic agreement the dealer accepts by OTP and a UPI link for the advance. Every step is recorded in a tamper-evident deal ledger. The buyer approves every outbound action; FindMyDeal never pays or signs on anyone's behalf.
+
+Live (dev): see the `AppUrl` output of `FindMyDeal-App-dev`.
 
 ## Repository
 
 | Path | Contents |
 |---|---|
-| `prototype/` | Static clickable prototype. Open `prototype/index.html` in Chrome or Edge. All data is fictional. |
-| `core/` | `@findmydeal/core`: deterministic domain logic (schemas, money, GST, landed cost, comparison, commitment check, ledger). `cd core && npm ci && npx projen build` |
-| `infra/` | AWS CDK app (TypeScript, projen) and operations tooling |
-| `docs/ROADMAP.md` | Phases, scope and external dependencies |
-| `docs/ARCHITECTURE.md` | Stack decision, layers, hard rules |
-| `docs/OPERATIONS.md` | Status and one-click full destroy |
+| `core/` | `@findmydeal/core`: deterministic domain logic |
+| `backend/` | `@findmydeal/backend`: case ledger, AI extraction, integrations, HTTP API |
+| `frontend/` | React buyer workspace and dealer agreement page |
+| `infra/` | AWS CDK app, Lambda handlers, `fmd:status` / `fmd:destroy` |
+| `prototype/` | Original static prototype (reference) |
+| `docs/` | `ROADMAP.md`, `ARCHITECTURE.md`, `OPERATIONS.md`, `PENDING.md` |
 
-## Infrastructure
+## Build and test
 
-Requires Node.js 22+, AWS CLI v2, and credentials for account `700640308663`. Region is `ap-south-1`.
+Node.js 22+.
 
 ```bash
-cd infra
-npm ci
-npx projen build                                  # lint, test, synth
-npx cdk bootstrap aws://700640308663/ap-south-1   # once per account/region
-npx projen deploy                                 # deploy all stacks
-npx projen fmd:status                             # list everything FindMyDeal created
-npx projen fmd:destroy --confirm FindMyDeal       # delete everything (see docs/OPERATIONS.md)
+(cd core && npm ci && npx projen build)        # 53 tests
+(cd backend && npm ci && npx projen build)     # 72 tests, incl. the full 100-door scenario
+(cd frontend && npm ci && npm test && npm run build)
+(cd infra && npm ci && npx projen build)       # CDK tests + synth
 ```
 
-Edit `infra/.projenrc.ts`, not the generated files, then run `npx projen`.
+Edit `.projenrc.ts` (not generated files) in `core`, `backend` and `infra`, then run `npx projen`.
+
+## Run locally
+
+The frontend talks to a deployed API: `cd frontend && FMD_API_ORIGIN=https://<AppUrl host> npm run dev`.
+
+## Deploy, monitor, destroy
+
+See `docs/OPERATIONS.md`. Integrations that need your accounts or approval are listed in `docs/PENDING.md`.

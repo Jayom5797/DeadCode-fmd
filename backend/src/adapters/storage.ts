@@ -66,8 +66,11 @@ export class DynamoCaseRepository implements CaseRepository {
     let ExclusiveStartKey: Record<string, unknown> | undefined;
     do {
       const r = await this.db.send(new QueryCommand({
-        TableName: this.table, KeyConditionExpression: 'pk = :pk', ExpressionAttributeValues: { ':pk': `CASE#${caseId}` },
-        ProjectionExpression: 'pk, sk', ExclusiveStartKey,
+        TableName: this.table,
+        KeyConditionExpression: 'pk = :pk',
+        ExpressionAttributeValues: { ':pk': `CASE#${caseId}` },
+        ProjectionExpression: 'pk, sk',
+        ExclusiveStartKey,
       }));
       keys.push(...(r.Items ?? []).map((i) => ({ pk: String(i.pk), sk: String(i.sk) })));
       ExclusiveStartKey = r.LastEvaluatedKey;

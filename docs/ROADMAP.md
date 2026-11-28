@@ -20,7 +20,7 @@ The buyer approves: the confirmed spec, the negotiation mandate (target and walk
 
 ## Phases
 
-### Phase 0: Core (in progress)
+### Phase 0: Core
 - Destroy tooling, tagging, foundation stack. **Done.**
 - `core/` package: Zod schemas, money in paise, GST (CGST+SGST vs IGST), landed cost, spec comparison, offer scoring and recommendation, commitment check, hash-chained ledger.
 - **Exit:** tests reproduce the prototype totals and cover every rejection path.
@@ -47,22 +47,25 @@ The buyer approves: the confirmed spec, the negotiation mandate (target and walk
 - **Exit:** an AI call to a test dealer produces a quote that the dealer confirms in writing.
 
 ### Phase 5: Decide and close
-- Comparison with freight estimates (Google Routes distance × named rate, labelled estimate).
+- Comparison with freight estimates (Google Routes distance Ã— named rate, labelled estimate).
 - Agreement generation; WhatsApp link; dealer OTP acceptance; buyer approval; optional Paytm advance link.
 - **Exit:** a deal goes from recommendation to dealer-accepted agreement with a verifiable ledger.
 
 ### Phase 6: Hardening
 - Observability, cost caps, rate limits, DPDP consent, failure drills (no reply, bad audio, invalid LLM output, payment failure).
 
+## Status
+
+| Phase | Built | Live-verified | Waiting on (docs/PENDING.md) |
+|---|---|---|---|
+| 0 Core | Done | Deployed to ap-south-1 | Final destroy run (#17) |
+| 1 Requirement intelligence | Done | Bedrock extraction run live on the Hinglish request | Tavily key (#1), Sarvam key (#2), voice benchmark (#15) |
+| 2 Dealer discovery | Done | Unit-tested against API contracts | Google Maps key (#3) |
+| 3 Written outreach | Done (text, photo, PDF replies; CONFIRM loop) | Unit-tested | WhatsApp number and template (#4, #5) |
+| 4 Calling agent | Call brief, AI disclosure, mandate, transcript→quote→written confirmation | Unit-tested | Telephony provider, legal view (#8, #9, #11) |
+| 5 Decide and close | Done (comparison, commitment check, agreement + OTP, UPI advance) | Unit-tested end to end | Legal review of agreement (#10) |
+| 6 Hardening | Budget, alarms, throttling, token caps, consent, data erasure | Deployed | Alert email (#7) |
+
 ## Decisions and dependencies (owner)
 
-| Item | Needed by | Status |
-|---|---|---|
-| Web search API (Tavily / Brave / Google Programmable Search) | Phase 1 | Open |
-| Google Maps Platform key (Places, Routes) with billing | Phase 2 | Open |
-| Meta Business + WhatsApp Business number linked to AWS | Phase 3 | Open, days of lead time |
-| Telephony provider with Indian KYC for outbound calls | Phase 4 | Open, days to weeks |
-| Legal view on automated B2B quote calls (TRAI) and the agreement template | Phase 4–5 | Open |
-| Approval for first always-on resource (call media server) | Phase 4 | Open |
-| Paytm PG staging credentials | Phase 5 | Open |
-| Bedrock India-profile model access | Phase 1 | Verified available in ap-south-1 |
+See `PENDING.md`.

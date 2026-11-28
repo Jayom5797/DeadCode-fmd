@@ -2,6 +2,7 @@
   "name": "@findmydeal/backend",
   "description": "FindMyDeal backend services",
   "scripts": {
+    "bench:voice": "projen bench:voice",
     "build": "projen build",
     "clobber": "projen clobber",
     "compile": "projen compile",
@@ -86,10 +87,12 @@
     ],
     "coverageDirectory": "coverage",
     "coveragePathIgnorePatterns": [
-      "/node_modules/"
+      "/node_modules/",
+      "/src/bench/voiceBenchmark.ts"
     ],
     "testPathIgnorePatterns": [
-      "/node_modules/"
+      "/node_modules/",
+      "/src/bench/voiceBenchmark.ts"
     ],
     "watchPathIgnorePatterns": [
       "/node_modules/"

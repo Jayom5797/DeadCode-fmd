@@ -6,6 +6,7 @@ import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations
 import { UserPool, UserPoolClient } from 'aws-cdk-lib/aws-cognito';
 import { ITable } from 'aws-cdk-lib/aws-dynamodb';
 import { ServicePrincipal } from 'aws-cdk-lib/aws-iam';
+import { IFunction } from 'aws-cdk-lib/aws-lambda';
 import { SqsDestination } from 'aws-cdk-lib/aws-lambda-destinations';
 import { IBucket } from 'aws-cdk-lib/aws-s3';
 import { Topic } from 'aws-cdk-lib/aws-sns';
@@ -34,6 +35,9 @@ const HANDLERS = path.join(__dirname, 'BackendFunction', 'handler');
 export class ProcurementApi extends Construct {
   public readonly httpApi: HttpApi;
   public readonly inboundTopic: Topic;
+  public apiFunction!: IFunction;
+  public inboundFunction!: IFunction;
+  public inboundDeadLetters!: Queue;
   private readonly props: ProcurementApiProps;
 
   constructor(scope: Construct, id: string, props: ProcurementApiProps) {
@@ -51,6 +55,7 @@ export class ProcurementApi extends Construct {
   protected createApi(): HttpApi {
     // HTTP API integrations time out at 30 s.
     const api = new BackendFunction(this, 'ApiFn', { ...this.fnProps(), entry: path.join(HANDLERS, 'api.ts'), timeout: Duration.seconds(29) });
+    this.apiFunction = api.fn;
     const httpApi = new HttpApi(this, 'Http', { createDefaultStage: false, description: 'FindMyDeal buyer and dealer API' });
     new HttpStage(this, 'DefaultStage', {
       httpApi,
@@ -75,6 +80,8 @@ export class ProcurementApi extends Construct {
     const inbound = new BackendFunction(this, 'InboundFn', { ...this.fnProps(), entry: path.join(HANDLERS, 'inbound.ts'), timeout: Duration.seconds(120) });
     topic.addSubscription(new LambdaSubscription(inbound.fn, { deadLetterQueue: dlq }));
     inbound.fn.configureAsyncInvoke({ retryAttempts: 2, onFailure: new SqsDestination(dlq) });
+    this.inboundFunction = inbound.fn;
+    this.inboundDeadLetters = dlq;
     return topic;
   }
 }

@@ -33,6 +33,14 @@ const project = new typescript.TypeScriptProject({
   },
 });
 
+project.addTask('bench:voice', {
+  description: 'Speech-to-text benchmark on recorded clips: npx projen bench:voice <clips-dir>',
+  exec: 'ts-node -P tsconfig.dev.json src/bench/voiceBenchmark.ts',
+  receiveArgs: true,
+});
+// The CLI entry is exercised manually against a real provider, not in unit tests.
+project.jest?.addIgnorePattern('/src/bench/voiceBenchmark.ts');
+
 // Long, single-purpose expressions (schemas, messages) read better unwrapped; strings and URLs are exempt.
 project.eslint?.addRules({
   '@stylistic/max-len': ['error', { code: 220, ignoreUrls: true, ignoreStrings: true, ignoreTemplateLiterals: true, ignoreComments: true }],
