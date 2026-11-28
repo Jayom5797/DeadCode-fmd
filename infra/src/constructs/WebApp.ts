@@ -3,15 +3,20 @@ import { HttpApi } from 'aws-cdk-lib/aws-apigatewayv2';
 import {
   AllowedMethods, CachePolicy, Distribution, Function as CfFunction, FunctionCode, FunctionEventType, FunctionRuntime, HeadersFrameOption,
   HeadersReferrerPolicy, OriginRequestPolicy, PriceClass, ResponseHeadersPolicy, ViewerProtocolPolicy,
+  OriginProtocolPolicy,
 } from 'aws-cdk-lib/aws-cloudfront';
 import { HttpOrigin, S3BucketOrigin } from 'aws-cdk-lib/aws-cloudfront-origins';
+import { Instance } from 'aws-cdk-lib/aws-ec2';
 import { BlockPublicAccess, Bucket, BucketEncryption } from 'aws-cdk-lib/aws-s3';
 import { BucketDeployment, Source } from 'aws-cdk-lib/aws-s3-deployment';
 import { StringParameter } from 'aws-cdk-lib/aws-ssm';
 import { Construct } from 'constructs';
+import { GATEWAY_PORT } from './WhatsAppGateway';
 
 export interface WebAppProps {
   readonly httpApi: HttpApi;
+  /** WhatsApp gateway, served at /wa/* (REST + Socket.IO). */
+  readonly gatewayInstance: Instance;
   /** Built frontend (frontend/dist). */
   readonly assetPath: string;
   /** Runtime config served at /config.json. */
@@ -84,6 +89,18 @@ export class WebApp extends Construct {
           allowedMethods: AllowedMethods.ALLOW_ALL,
           cachePolicy: CachePolicy.CACHING_DISABLED,
           originRequestPolicy: OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
+          responseHeadersPolicy: headers,
+        },
+        // UNVERIFIED for production: CloudFront to the gateway is plain HTTP inside AWS's network edge; the
+        // security group admits only CloudFront. A TLS origin (or a VPC origin) is listed in docs/PENDING.md.
+        '/wa/*': {
+          origin: new HttpOrigin(this.props.gatewayInstance.instancePublicDnsName, {
+            protocolPolicy: OriginProtocolPolicy.HTTP_ONLY, httpPort: GATEWAY_PORT, readTimeout: Duration.seconds(60), keepaliveTimeout: Duration.seconds(60),
+          }),
+          viewerProtocolPolicy: ViewerProtocolPolicy.HTTPS_ONLY,
+          allowedMethods: AllowedMethods.ALLOW_ALL,
+          cachePolicy: CachePolicy.CACHING_DISABLED,
+          originRequestPolicy: OriginRequestPolicy.ALL_VIEWER,
           responseHeadersPolicy: headers,
         },
       },

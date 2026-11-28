@@ -9,15 +9,6 @@ export const STACK_PREFIX = `${PROJECT_NAME}-`;
 /** Parent path of every SSM parameter the project reads or writes. fmd:destroy deletes this path. */
 export const SSM_ROOT = '/findmydeal';
 
-export interface WhatsAppSettings {
-  /** phone-number-id-... from AWS End User Messaging Social, after the WABA is linked. */
-  readonly phoneNumberId?: `phone-number-id-${string}`;
-  readonly metaApiVersion?: `v${number}.${number}`;
-  /** Meta-approved RFQ template name and language (docs/PENDING.md). */
-  readonly rfqTemplate?: string;
-  readonly templateLanguage?: string;
-}
-
 export interface DeployTarget {
   readonly stage: 'dev';
   readonly account: string;
@@ -32,7 +23,8 @@ export interface DeployTarget {
   readonly apiBurstLimit: number;
   /** Monthly cost alert for Project=FindMyDeal, USD (owner suggested about ₹5,000). */
   readonly monthlyBudgetUsd: number;
-  readonly whatsapp: WhatsAppSettings;
+  /** CloudFront origin-facing prefix list in ap-south-1 (verified: aws ec2 describe-managed-prefix-lists). Only CloudFront can reach the WhatsApp gateway. */
+  readonly cloudFrontPrefixListId: `pl-${string}`;
 }
 
 /** Mumbai region for Indian data residency. */
@@ -49,7 +41,7 @@ export const DEV: DeployTarget = {
   apiRateLimit: 20,
   apiBurstLimit: 40,
   monthlyBudgetUsd: 60,
-  whatsapp: {},
+  cloudFrontPrefixListId: 'pl-9aa247f3',
 };
 
 export const ssmPath = (t: DeployTarget, name: string): string => `${SSM_ROOT}/${t.stage}/${name}`;

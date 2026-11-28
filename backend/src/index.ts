@@ -22,5 +22,4 @@ export * from './adapters/speech';
 export * from './adapters/telephony';
 export * from './app/procurement';
 export * from './api/router';
-export * from './api/inbound';
 export * from './api/runtime';

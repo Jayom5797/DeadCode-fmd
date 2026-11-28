@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, toBase64 } from '../../api';
+import { navigate } from '../../App';
 import { ErrorBox, EvidenceButton, Tag, useAction } from '../../components';
 import { inr } from '../../format';
 import type { CaseDealer, Quote } from '../../types';
@@ -31,7 +32,7 @@ export function QuotesStep({ view, caseId, reload, goTo }: StepProps) {
         {editable && !!notContacted.length && st.mandate && (
           <div className={s.ask}>
             <h3>Send a quote request on WhatsApp</h3>
-            <p className={s.muted}>Each selected dealer receives this message. Nothing is sent until you press Send.</p>
+            <p className={s.muted}>Each selected dealer receives this message from your linked WhatsApp (<a href="/whatsapp" onClick={(e) => { e.preventDefault(); navigate('/whatsapp'); }}>WhatsApp settings</a>). Nothing is sent until you press Send. Up to 5 dealers per send.</p>
             {preview?.[0] && <div className={s.doc}>{preview[0].text}</div>}
             <div className={s.chips}>
               {notContacted.map((d) => (

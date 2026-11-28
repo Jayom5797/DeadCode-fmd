@@ -5,7 +5,7 @@ import { Maps, PlaceCandidate, stateCodeFor } from '../adapters/maps';
 import { SpeechToText, Transcription } from '../adapters/speech';
 import { Telephony } from '../adapters/telephony';
 import { WebSearch } from '../adapters/webSearch';
-import { Messenger } from '../adapters/whatsapp';
+import { GatewayInbound, Messenger } from '../adapters/whatsapp';
 import { AppError } from '../errors';
 import {
   ChecklistForExtraction, countsFor, extractDocument, extractQuote, extractRequest, extractResearch, groundResearch, LineForQuote, SearchResult,
@@ -42,6 +42,11 @@ export interface Limits {
 /** Web results per research query; two queries per item. */
 export const RESEARCH_RESULTS_PER_QUERY = 5;
 export const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
+/**
+ * Quote requests per approval. Messages are paced a few seconds apart by the WhatsApp gateway and
+ * sent within one API call (29 s limit).
+ */
+export const MAX_DEALERS_PER_SEND = 5;
 
 export interface CaseView {
   readonly state: CaseState;
@@ -103,6 +108,10 @@ export class ProcurementService {
   }
 
   // ---------- Phase 1: requirement intelligence ----------
+
+  speechAvailable(): Promise<boolean> {
+    return this.x.speech.available();
+  }
 
   transcribe(audio: Uint8Array, mimeType: string, languageCode: string | null): Promise<Transcription> {
     return this.x.speech.transcribe(audio, mimeType, languageCode);
@@ -266,7 +275,7 @@ export class ProcurementService {
 
   // ---------- Phase 3: written outreach ----------
 
-  /** The RFQ each dealer would receive. Template body text must match the Meta-approved template (docs/PENDING.md). */
+  /** The quote request each dealer would receive from the buyer's linked WhatsApp. */
   async previewOutreach(caseId: string, actor: Actor): Promise<{ dealerId: string; params: string[]; text: string }[]> {
     const state = await this.cases.get(caseId, actor);
     const req = this.requireRequirement(state);
@@ -277,13 +286,16 @@ export class ProcurementService {
   }
 
   async approveOutreach(caseId: string, actor: Actor, dealerIds: string[]): Promise<CaseState> {
+    if (dealerIds.length > MAX_DEALERS_PER_SEND) {
+      throw new AppError('VALIDATION', `Send to at most ${MAX_DEALERS_PER_SEND} dealers at a time`, 'Select fewer dealers and send the rest in a second batch');
+    }
     let state = await this.cases.dispatch(caseId, actor, [{ type: 'outreach.approved', dealerIds, channel: 'whatsapp' }]);
     const req = this.requireRequirement(state);
     for (const dealerId of dealerIds) {
       const d = state.dealers[dealerId];
       const params = rfqParams(state, req);
       try {
-        const messageId = await this.x.messenger.sendTemplate(d.phoneE164!, params);
+        const messageId = await this.x.messenger.sendText(state.ownerId, d.phoneE164!, renderRfq(params));
         const ev = await this.cases.storeTextEvidence(caseId, 'outboundMessage', `RFQ to ${d.name}`, renderRfq(params), { dealerId });
         state = await this.cases.dispatch(caseId, actor, [ev, { type: 'outreach.sent', dealerId, channel: 'whatsapp', messageId, evidenceId: ev.evidence.evidenceId }]);
       } catch (e) {
@@ -379,7 +391,7 @@ export class ProcurementService {
     if (!dealer.phoneE164) throw new AppError('VALIDATION', 'Dealer has no phone number', 'Add the dealer\'s WhatsApp number');
     const code = String(1000 + (Number(generateOtp()) % 9000));
     const text = confirmationText(state, this.requireRequirement(state), verbal, code);
-    const messageId = await this.x.messenger.sendText(dealer.phoneE164, text);
+    const messageId = await this.x.messenger.sendText(state.ownerId, dealer.phoneE164, text);
     const ev = await this.cases.storeTextEvidence(caseId, 'outboundMessage', `Confirmation request to ${dealer.name} (${messageId})`, text, { dealerId });
     return this.cases.dispatch(caseId, actor, [ev, { type: 'confirmation.requested', dealerId, quoteId: verbal.quoteId, code, evidenceId: ev.evidence.evidenceId }]);
   }
@@ -391,7 +403,7 @@ export class ProcurementService {
     const missing = state.followups[dealerId];
     if (!dealer?.phoneE164 || !missing) throw new AppError('INVALID_TRANSITION', 'Nothing to follow up with this dealer', 'Wait for the dealer\'s quote');
     const text = `Namaste ${dealer.name}, thank you for your quote for ${state.buyer.businessName}. Please also tell us: ${missing.join('; ')}.`;
-    const messageId = await this.x.messenger.sendText(dealer.phoneE164, text);
+    const messageId = await this.x.messenger.sendText(state.ownerId, dealer.phoneE164, text);
     const ev = await this.cases.storeTextEvidence(caseId, 'outboundMessage', `Follow-up to ${dealer.name} (${messageId})`, text, { dealerId });
     return this.cases.dispatch(caseId, actor, [ev, { type: 'followup.sent', dealerId, evidenceId: ev.evidence.evidenceId }]);
   }
@@ -419,7 +431,7 @@ export class ProcurementService {
       return `${rl.quantity} ${rl.itemName} at ${formatInr((c.action as { pricePaise: number }).pricePaise)} per ${rl.unit}`;
     });
     const text = `Namaste ${dealer.name}, for this order from ${state.buyer.businessName} we can confirm today at: ${parts.join('; ')}. Other terms as per your quote. Please reply if this works.`;
-    const messageId = await this.x.messenger.sendText(dealer.phoneE164, text);
+    const messageId = await this.x.messenger.sendText(state.ownerId, dealer.phoneE164, text);
     const ev = await this.cases.storeTextEvidence(caseId, 'outboundMessage', `Counter-offer to ${dealer.name} (${messageId})`, text, { dealerId });
     const round = (state.counterRounds[dealerId] ?? 0) + 1;
     const prices = Object.fromEntries(counters.map((c) => [c.lineId, (c.action as { pricePaise: number }).pricePaise]));
@@ -479,7 +491,7 @@ export class ProcurementService {
     const link = `${(await this.limits.appBaseUrl()).replace(/\/$/, '')}/agreement/${token}`;
     if (!send || !dealer.phoneE164) return { state: next, link, sent: false, sendError: dealer.phoneE164 ? null : 'Dealer has no phone number' };
     try {
-      await this.x.messenger.sendText(dealer.phoneE164, `Namaste ${dealer.name}, ${state.buyer.businessName} has approved your quotation. Please review and accept the purchase agreement: ${link}`);
+      await this.x.messenger.sendText(state.ownerId, dealer.phoneE164, `Namaste ${dealer.name}, ${state.buyer.businessName} has approved your quotation. Please review and accept the purchase agreement: ${link}`);
       return { state: next, link, sent: true, sendError: null };
     } catch (e) {
       return { state: next, link, sent: false, sendError: e instanceof AppError ? `${e.message}. ${e.action}` : (e as Error).message };
@@ -502,7 +514,7 @@ export class ProcurementService {
     const dealer = state.dealers[state.quotes.find((q) => q.quoteId === a.quoteId)!.dealer.dealerId];
     if (!dealer.phoneE164) throw new AppError('VALIDATION', 'No phone number on record for the supplier', 'Ask the buyer to add your WhatsApp number');
     const otp = generateOtp();
-    await this.x.messenger.sendText(dealer.phoneE164, `Your FindMyDeal OTP to accept agreement ${a.agreementId} is ${otp}. It expires in 10 minutes. Do not share it.`);
+    await this.x.messenger.sendText(state.ownerId, dealer.phoneE164, `Your FindMyDeal OTP to accept agreement ${a.agreementId} is ${otp}. It expires in 10 minutes. Do not share it.`);
     const expiresAt = new Date(Date.parse(this.cases.now()) + OTP_TTL_MS).toISOString();
     await this.cases.dispatch(caseId, { kind: 'system', component: 'agreement-otp' }, [{ type: 'agreement.otpissued', otpHash: await otpHash(otp, a.agreementId), expiresAt }]);
     return { expiresAt };
@@ -539,14 +551,28 @@ export class ProcurementService {
 
   // ---------- Inbound routing ----------
 
-  /** Routes an inbound WhatsApp message to the most recent open case that contacted this number. */
-  async routeInbound(fromE164: string): Promise<{ caseId: string; dealerId: string } | null> {
+  /**
+   * Routes an inbound WhatsApp message to the buyer's most recent open case that has this dealer.
+   * Only cases owned by the WhatsApp account's tenant are considered.
+   */
+  async routeInbound(fromE164: string, tenantId: string): Promise<{ caseId: string; dealerId: string } | null> {
     const hits = await this.repo.findIndex('dealerPhone', fromE164);
     for (const h of [...hits].reverse()) {
       const chain = await this.repo.loadChain(h.caseId);
+      const owner = (chain[0]?.payload as { event?: { ownerId?: string } } | undefined)?.event?.ownerId;
+      if (owner !== tenantId) continue;
       if (!chain.some((e) => e.type === 'case.cancelled' || e.type === 'agreement.accepted')) return { caseId: h.caseId, dealerId: h.ref };
     }
     return null;
+  }
+
+  /** A dealer message received on the buyer's linked WhatsApp (from the gateway). */
+  async ingestWhatsApp(m: GatewayInbound): Promise<{ routed: boolean; caseId?: string }> {
+    const route = await this.routeInbound(m.fromE164, m.tenantId);
+    if (!route) return { routed: false };
+    const attachment = m.attachment ? { body: new Uint8Array(Buffer.from(m.attachment.fileBase64, 'base64')), mimeType: m.attachment.mimeType, filename: m.attachment.filename } : undefined;
+    await this.ingestDealerMessage(route.caseId, { kind: 'system', component: 'whatsapp-gateway' }, route.dealerId, m.text, attachment);
+    return { routed: true, caseId: route.caseId };
   }
 
   // ---------- internals ----------

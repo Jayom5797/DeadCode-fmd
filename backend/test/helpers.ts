@@ -27,16 +27,11 @@ export class ScriptedLlm implements StructuredLlm {
 }
 
 export class RecordingMessenger implements Messenger {
-  readonly sent: { to: string; text?: string; params?: readonly string[] }[] = [];
+  readonly sent: { tenantId: string; to: string; text: string }[] = [];
   fail = false;
-  async sendTemplate(to: string, params: readonly string[]): Promise<string> {
-    if (this.fail) throw new AppError('NOT_CONFIGURED', 'WhatsApp is not configured', 'Set it up');
-    this.sent.push({ to, params });
-    return `wamid.${this.sent.length}`;
-  }
-  async sendText(to: string, text: string): Promise<string> {
-    if (this.fail) throw new AppError('NOT_CONFIGURED', 'WhatsApp is not configured', 'Set it up');
-    this.sent.push({ to, text });
+  async sendText(tenantId: string, to: string, text: string): Promise<string> {
+    if (this.fail) throw new AppError('NOT_CONFIGURED', 'Your WhatsApp is not linked', 'Open WhatsApp settings and link your number');
+    this.sent.push({ tenantId, to, text });
     return `wamid.${this.sent.length}`;
   }
 }
@@ -55,7 +50,10 @@ export class FakeMaps implements Maps {
   async roadDistanceMeters(): Promise<number> { return this.distance; }
 }
 
-export const noSpeech: SpeechToText = { transcribe: async () => { throw new AppError('NOT_CONFIGURED', 'Speech not configured', 'Set key'); } };
+export const noSpeech: SpeechToText = {
+  transcribe: async () => { throw new AppError('NOT_CONFIGURED', 'Speech not configured', 'Set key'); },
+  available: async () => false,
+};
 
 export class StepClock implements Clock {
   private t = Date.parse('2025-01-10T08:00:00Z');

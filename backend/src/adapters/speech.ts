@@ -5,7 +5,11 @@ import { SecretSource } from './secrets';
 export interface Transcription { readonly text: string; readonly languageCode: string | null; readonly provider: string }
 
 /** Speech-to-text port. Provider is chosen by the benchmark in docs/ARCHITECTURE.md. */
-export interface SpeechToText { transcribe(audio: Uint8Array, mimeType: string, languageCode: string | null): Promise<Transcription> }
+export interface SpeechToText {
+  transcribe(audio: Uint8Array, mimeType: string, languageCode: string | null): Promise<Transcription>;
+  /** True when the provider is configured; lets the app pick browser speech up front instead of after a failed recording. */
+  available(): Promise<boolean>;
+}
 
 export const MAX_AUDIO_BYTES = 5 * 1024 * 1024;
 
@@ -17,6 +21,13 @@ const SarvamResponse = z.object({ transcript: z.string(), language_code: z.strin
  */
 export class SarvamSpeechToText implements SpeechToText {
   constructor(private readonly apiKey: SecretSource, private readonly fetchImpl: typeof fetch = fetch) {}
+
+  async available(): Promise<boolean> {
+    try { await this.apiKey(); return true; } catch (e) {
+      if (e instanceof AppError && e.code === 'NOT_CONFIGURED') return false;
+      throw e;
+    }
+  }
 
   async transcribe(audio: Uint8Array, mimeType: string, languageCode: string | null): Promise<Transcription> {
     if (audio.byteLength === 0 || audio.byteLength > MAX_AUDIO_BYTES) throw new AppError('VALIDATION', 'Audio must be between 1 byte and 5 MB', 'Record a shorter clip');

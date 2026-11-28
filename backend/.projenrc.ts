@@ -22,7 +22,7 @@ const project = new typescript.TypeScriptProject({
     `@aws-sdk/client-dynamodb@${SDK}`,
     `@aws-sdk/lib-dynamodb@${SDK}`,
     `@aws-sdk/client-s3@${SDK}`,
-    `@aws-sdk/client-socialmessaging@${SDK}`,
+    `@aws-sdk/client-secrets-manager@${SDK}`,
     `@aws-sdk/client-ssm@${SDK}`,
   ],
   devDeps: ['@types/aws-lambda'],
@@ -35,7 +35,7 @@ const project = new typescript.TypeScriptProject({
 
 project.addTask('bench:voice', {
   description: 'Speech-to-text benchmark on recorded clips: npx projen bench:voice <clips-dir>',
-  exec: 'ts-node -P tsconfig.dev.json src/bench/voiceBenchmark.ts',
+  exec: 'ts-node -P tsconfig.json src/bench/voiceBenchmark.ts',
   receiveArgs: true,
 });
 // The CLI entry is exercised manually against a real provider, not in unit tests.

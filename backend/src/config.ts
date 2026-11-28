@@ -20,10 +20,8 @@ const Env = z.object({
   SSM_TAVILY_KEY: z.string().optional(),
   SSM_GOOGLE_MAPS_KEY: z.string().optional(),
   SSM_SARVAM_KEY: z.string().optional(),
-  WHATSAPP_PHONE_NUMBER_ID: z.string().optional(),
-  WHATSAPP_META_API_VERSION: z.string().regex(/^v\d+\.\d+$/).optional(),
-  WHATSAPP_RFQ_TEMPLATE: z.string().optional(),
-  WHATSAPP_TEMPLATE_LANGUAGE: z.string().optional(),
+  /** Secrets Manager secret shared with the WhatsApp gateway; absent = WhatsApp not configured. */
+  GATEWAY_SECRET_ARN: z.string().optional(),
 }).refine((e) => !!e.APP_BASE_URL !== !!e.SSM_APP_BASE_URL, { message: 'Set exactly one of APP_BASE_URL or SSM_APP_BASE_URL', path: ['APP_BASE_URL'] });
 
 export type AppConfig = z.infer<typeof Env>;

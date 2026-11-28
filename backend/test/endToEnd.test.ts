@@ -177,6 +177,7 @@ describe('end-to-end procurement (100 safety doors)', () => {
     s = await svc.approveOutreach(id, buyer, [dA, dB, dC]);
     expect(Object.values(s.outreach).map((o) => o.status)).toEqual(['sent', 'sent', 'sent']);
     expect(h.messenger.sent).toHaveLength(3);
+    expect(h.messenger.sent[0]).toMatchObject({ tenantId: 'u1', to: '+919800000001', text: expect.stringMatching(/AI assistant requesting a quotation on behalf of Jadhav Welding Works/) });
 
     s = await svc.ingestDealerMessage(id, buyer, dA, A_MSG);
     expect(s.quotes).toHaveLength(1);
@@ -252,7 +253,7 @@ describe('end-to-end procurement (100 safety doors)', () => {
     await h.svc.setMandate(id, buyer, { lines, maxDeliveryDays: null, allowCalls: false, freightRatePaisePerKm: null });
     h.messenger.fail = true;
     s = await h.svc.approveOutreach(id, buyer, Object.keys(s.dealers));
-    expect(Object.values(s.outreach)[0]).toMatchObject({ status: 'failed', lastError: expect.stringMatching(/not configured/) });
+    expect(Object.values(s.outreach)[0]).toMatchObject({ status: 'failed', lastError: expect.stringMatching(/not linked/) });
   });
 
   test('AI calls need mandate permission, disclose they are AI, and record failure when telephony is missing', async () => {

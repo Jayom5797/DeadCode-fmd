@@ -1,4 +1,3 @@
-import { SendWhatsAppMessageCommand } from '@aws-sdk/client-socialmessaging';
 import { z } from 'zod';
 import { fetchJson } from '../src/adapters/http';
 import { GoogleMaps, stateCodeFor, toE164 } from '../src/adapters/maps';
@@ -7,8 +6,9 @@ import { SarvamSpeechToText } from '../src/adapters/speech';
 import { MemoryEvidenceStore } from '../src/adapters/storage';
 import { UnconfiguredTelephony } from '../src/adapters/telephony';
 import { TavilySearch } from '../src/adapters/webSearch';
-import { EndUserMessagingWhatsApp, parseInbound, WhatsAppMediaFetcher } from '../src/adapters/whatsapp';
+import { GatewayMessenger, UnconfiguredMessenger } from '../src/adapters/whatsapp';
 import { loadConfig } from '../src/config';
+import { AppError } from '../src/errors';
 
 const ok = (body: unknown, status = 200) => jest.fn().mockResolvedValue(new Response(JSON.stringify(body), { status }));
 const key = async () => 'k';
@@ -66,6 +66,11 @@ describe('Sarvam speech', () => {
     expect(form.get('mode')).toBe('codemix');
     expect(form.get('language_code')).toBe('unknown');
   });
+  test('reports availability from the key', async () => {
+    expect(await new SarvamSpeechToText(key).available()).toBe(true);
+    expect(await new SarvamSpeechToText(async () => { throw new AppError('NOT_CONFIGURED', 'x', 'y'); }).available()).toBe(false);
+    await expect(new SarvamSpeechToText(async () => { throw new Error('ssm down'); }).available()).rejects.toThrow('ssm down');
+  });
   test('errors', async () => {
     const s = new SarvamSpeechToText(key, ok({ transcript: '  ' }));
     await expect(s.transcribe(new Uint8Array(), 'audio/webm', null)).rejects.toMatchObject({ code: 'VALIDATION' });
@@ -76,58 +81,25 @@ describe('Sarvam speech', () => {
   });
 });
 
-describe('WhatsApp', () => {
-  const settings = { phoneNumberId: 'phone-number-id-abc', metaApiVersion: 'v20.0', rfqTemplate: 'rfq_v1', templateLanguage: 'en' };
-  test('sends Meta template and text payloads', async () => {
-    const send = jest.fn().mockResolvedValue({ messageId: 'm1' });
-    const w = new EndUserMessagingWhatsApp({ send } as never, settings);
-    expect(await w.sendTemplate('+919800000001', ['A', 'B'])).toBe('m1');
-    const cmd = send.mock.calls[0][0] as SendWhatsAppMessageCommand;
-    const msg = JSON.parse(new TextDecoder().decode(cmd.input.message as Uint8Array));
-    expect(msg).toMatchObject({ to: '919800000001', type: 'template', template: { name: 'rfq_v1', components: [{ parameters: [{ type: 'text', text: 'A' }, { type: 'text', text: 'B' }] }] } });
-    await w.sendText('+919800000001', 'hi');
-    expect(JSON.parse(new TextDecoder().decode((send.mock.calls[1][0] as SendWhatsAppMessageCommand).input.message as Uint8Array)).text.body).toBe('hi');
+describe('WhatsApp gateway messenger', () => {
+  const settings = { baseUrl: async () => 'https://app.example/', secret: async () => 's3cret' };
+  test('posts text to the gateway with the shared secret', async () => {
+    const f = ok({ messageId: 'WAMSG1' });
+    expect(await new GatewayMessenger(settings, f).sendText('tenant-1234', '+919800000001', 'hi')).toBe('WAMSG1');
+    expect(f.mock.calls[0][0]).toBe('https://app.example/wa/internal/send');
+    expect(f.mock.calls[0][1].headers['x-fmd-gateway-secret']).toBe('s3cret');
+    expect(JSON.parse(f.mock.calls[0][1].body)).toEqual({ tenantId: 'tenant-1234', toE164: '+919800000001', content: { kind: 'text', text: 'hi' } });
   });
-  test('not configured and send failures are explicit', async () => {
-    const w = new EndUserMessagingWhatsApp({ send: jest.fn() } as never, { ...settings, phoneNumberId: undefined });
-    await expect(w.sendText('+91', 'x')).rejects.toMatchObject({ code: 'NOT_CONFIGURED' });
-    expect(() => new EndUserMessagingWhatsApp({ send: jest.fn() } as never, { ...settings, rfqTemplate: undefined }).sendTemplate('+91', [])).toThrow(/template is not configured/);
-    const failing = new EndUserMessagingWhatsApp({ send: jest.fn().mockRejectedValue(new Error('throttled')) } as never, settings);
-    await expect(failing.sendText('+91', 'x')).rejects.toMatchObject({ code: 'EXTERNAL_API' });
-  });
-  test('parses inbound text and media; ignores status updates', () => {
-    const wrap = (entry: unknown) => JSON.stringify({ whatsAppWebhookEntry: JSON.stringify(entry), messageId: 'x', message_timestamp: '2025-01-08T23:30:43Z' });
-    const msgs = parseInbound(wrap({
-      changes: [{
-        value: {
-          messages: [
-            { from: '919800000002', id: 'w1', timestamp: '1736379042', type: 'text', text: { body: 'Rs 48' } },
-            { from: '919800000002', id: 'w2', timestamp: '1736379042', type: 'image', image: { id: 'i1', mime_type: 'image/jpeg', caption: 'quote' } },
-            { from: '919800000002', id: 'w3', timestamp: '1736379042', type: 'document', document: { id: 'd1', mime_type: 'application/pdf', filename: 'q.pdf' } },
-          ],
-        },
-      }],
-    }));
-    expect(msgs.map((m) => [m.fromE164, m.text, m.media?.id ?? null])).toEqual([['+919800000002', 'Rs 48', null], ['+919800000002', 'quote', 'i1'], ['+919800000002', null, 'd1']]);
-    expect(msgs[0].at).toBe('2025-01-08T23:30:42.000Z');
-    expect(parseInbound(wrap({ changes: [{ value: { statuses: [{}] } }] }))).toEqual([]);
-    expect(() => parseInbound('{"nope":1}')).toThrow();
-  });
-});
-
-describe('WhatsApp media', () => {
-  const s3ok = { send: jest.fn().mockResolvedValue({ Body: { transformToByteArray: async () => new Uint8Array([1, 2]) } }) };
-  test('downloads into the uploads bucket and reads it back', async () => {
-    const social = { send: jest.fn().mockResolvedValue({ mimeType: 'application/pdf; x=1', fileSize: 10 }) };
-    const f = new WhatsAppMediaFetcher(social as never, s3ok as never, 'uploads', 'phone-number-id-abc');
-    expect(await f.fetch('m123')).toEqual({ body: new Uint8Array([1, 2]), mimeType: 'application/pdf' });
-    expect(social.send.mock.calls[0][0].input).toEqual({ mediaId: 'm123', originationPhoneNumberId: 'phone-number-id-abc', destinationS3File: { bucketName: 'uploads', key: 'whatsapp-media/m123' } });
-  });
-  test('rejects oversize, bad ids, unconfigured and failed downloads', async () => {
-    await expect(new WhatsAppMediaFetcher({ send: jest.fn().mockResolvedValue({ fileSize: 5000 }) } as never, s3ok as never, 'u', 'p').fetch('m1')).rejects.toThrow(/larger than 4 MB/);
-    await expect(new WhatsAppMediaFetcher({ send: jest.fn() } as never, s3ok as never, 'u', 'p').fetch('../x')).rejects.toMatchObject({ code: 'VALIDATION' });
-    await expect(new WhatsAppMediaFetcher({ send: jest.fn() } as never, s3ok as never, 'u', undefined).fetch('m1')).rejects.toMatchObject({ code: 'NOT_CONFIGURED' });
-    await expect(new WhatsAppMediaFetcher({ send: jest.fn().mockRejectedValue(new Error('meta')) } as never, s3ok as never, 'u', 'p').fetch('m1')).rejects.toMatchObject({ code: 'EXTERNAL_API' });
+  test('maps gateway errors to app errors the buyer can act on', async () => {
+    const err = (code: string, status: number) => ok({ error: { code, message: `${code} msg`, action: 'do x' } }, status);
+    await expect(new GatewayMessenger(settings, err('NOT_LINKED', 409)).sendText('t', '+91', 'x')).rejects.toMatchObject({ code: 'NOT_CONFIGURED', action: 'do x' });
+    await expect(new GatewayMessenger(settings, err('NOT_ON_WHATSAPP', 422)).sendText('t', '+91', 'x')).rejects.toMatchObject({ code: 'VALIDATION' });
+    await expect(new GatewayMessenger(settings, err('LIMIT_EXCEEDED', 429)).sendText('t', '+91', 'x')).rejects.toMatchObject({ code: 'LIMIT_EXCEEDED' });
+    await expect(new GatewayMessenger(settings, err('WHATSAPP_ERROR', 502)).sendText('t', '+91', 'x')).rejects.toMatchObject({ code: 'EXTERNAL_API' });
+    await expect(new GatewayMessenger(settings, jest.fn().mockResolvedValue(new Response('<html>', { status: 504 }))).sendText('t', '+91', 'x')).rejects.toThrow(/HTTP 504/);
+    await expect(new GatewayMessenger(settings, ok({ nope: 1 })).sendText('t', '+91', 'x')).rejects.toThrow(/unexpected shape/);
+    await expect(new GatewayMessenger(settings, jest.fn().mockRejectedValue(new Error('down'))).sendText('t', '+91', 'x')).rejects.toThrow(/unreachable/);
+    await expect(new UnconfiguredMessenger().sendText()).rejects.toMatchObject({ code: 'NOT_CONFIGURED' });
   });
 });
 

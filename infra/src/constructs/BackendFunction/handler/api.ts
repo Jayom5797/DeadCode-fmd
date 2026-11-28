@@ -2,5 +2,5 @@ import { ApiHandler, buildRuntime, createRouter } from '@findmydeal/backend';
 
 const runtime = buildRuntime();
 
-/** HTTP API entry point (API Gateway v2, JWT authorizer on all non-public routes). */
-export const handler: ApiHandler = createRouter(runtime.svc, runtime.cases);
+/** HTTP API entry point (API Gateway v2; JWT on buyer routes, token on public routes, shared secret on internal routes). */
+export const handler: ApiHandler = createRouter(runtime.svc, runtime.cases, runtime.gatewaySecret);

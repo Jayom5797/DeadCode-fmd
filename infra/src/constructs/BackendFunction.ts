@@ -6,6 +6,7 @@ import { Architecture, Runtime } from 'aws-cdk-lib/aws-lambda';
 import { NodejsFunction, OutputFormat } from 'aws-cdk-lib/aws-lambda-nodejs';
 import { LogGroup, RetentionDays } from 'aws-cdk-lib/aws-logs';
 import { IBucket } from 'aws-cdk-lib/aws-s3';
+import { ISecret } from 'aws-cdk-lib/aws-secretsmanager';
 import { Construct } from 'constructs';
 import { DeployTarget, ssmPath, SSM_ROOT } from '../config';
 
@@ -19,6 +20,8 @@ export interface BackendFunctionProps {
   readonly uploadsBucket: IBucket;
   /** Name of the SSM parameter holding the public app URL. */
   readonly appBaseUrlParameter: string;
+  /** Shared secret with the WhatsApp gateway. */
+  readonly gatewaySecret: ISecret;
 }
 
 /** infra/ : esbuild runs here (local bundling) and resolves @findmydeal/backend from infra/node_modules. */
@@ -26,7 +29,7 @@ const INFRA_ROOT = path.join(__dirname, '..', '..');
 
 /**
  * A Lambda running @findmydeal/backend with least-privilege access to the case table,
- * evidence buckets, Bedrock India profiles, project SSM parameters and WhatsApp sending.
+ * evidence buckets, Bedrock India profiles, project SSM parameters and the WhatsApp gateway secret.
  */
 export class BackendFunction extends Construct {
   public readonly fn: NodejsFunction;
@@ -41,7 +44,6 @@ export class BackendFunction extends Construct {
 
   protected createFunction(): NodejsFunction {
     const t = this.props.target;
-    const wa = t.whatsapp;
     // Explicit log group so fmd:destroy removes it with the stack.
     const logGroup = new LogGroup(this, 'Logs', { retention: RetentionDays.ONE_MONTH, removalPolicy: RemovalPolicy.DESTROY });
     return new NodejsFunction(this, 'Fn', {
@@ -66,10 +68,8 @@ export class BackendFunction extends Construct {
         SSM_TAVILY_KEY: ssmPath(t, 'tavily-api-key'),
         SSM_GOOGLE_MAPS_KEY: ssmPath(t, 'google-maps-api-key'),
         SSM_SARVAM_KEY: ssmPath(t, 'sarvam-api-key'),
-        ...(wa.phoneNumberId ? { WHATSAPP_PHONE_NUMBER_ID: wa.phoneNumberId } : {}),
-        ...(wa.metaApiVersion ? { WHATSAPP_META_API_VERSION: wa.metaApiVersion } : {}),
-        ...(wa.rfqTemplate ? { WHATSAPP_RFQ_TEMPLATE: wa.rfqTemplate } : {}),
-        ...(wa.templateLanguage ? { WHATSAPP_TEMPLATE_LANGUAGE: wa.templateLanguage } : {}),
+        GATEWAY_SECRET_ARN: this.props.gatewaySecret.secretArn,
+
       },
     });
   }
@@ -109,10 +109,6 @@ export class BackendFunction extends Construct {
       resources: ['*'],
       conditions: { StringEquals: { 'kms:ViaService': `ssm.${region}.amazonaws.com` } },
     }));
-    this.fn.addToRolePolicy(new PolicyStatement({
-      effect: Effect.ALLOW,
-      actions: ['social-messaging:SendWhatsAppMessage', 'social-messaging:GetWhatsAppMessageMedia'],
-      resources: [`arn:aws:social-messaging:${region}:${account}:phone-number-id/*`],
-    }));
+    this.props.gatewaySecret.grantRead(this.fn);
   }
 }

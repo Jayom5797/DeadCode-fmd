@@ -87,7 +87,7 @@
       "type": "runtime"
     },
     {
-      "name": "@aws-sdk/client-socialmessaging",
+      "name": "@aws-sdk/client-secrets-manager",
       "version": "^3",
       "type": "runtime"
     },

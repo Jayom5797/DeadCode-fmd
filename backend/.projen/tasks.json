@@ -9,7 +9,7 @@
       "description": "Speech-to-text benchmark on recorded clips: npx projen bench:voice <clips-dir>",
       "steps": [
         {
-          "exec": "ts-node -P tsconfig.dev.json src/bench/voiceBenchmark.ts",
+          "exec": "ts-node -P tsconfig.json src/bench/voiceBenchmark.ts",
           "receiveArgs": true
         }
       ]
@@ -268,7 +268,7 @@
             "@aws-sdk/client-bedrock-runtime",
             "@aws-sdk/client-dynamodb",
             "@aws-sdk/client-s3",
-            "@aws-sdk/client-socialmessaging",
+            "@aws-sdk/client-secrets-manager",
             "@aws-sdk/client-ssm",
             "@aws-sdk/lib-dynamodb",
             "@findmydeal/core",

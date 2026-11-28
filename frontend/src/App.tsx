@@ -3,6 +3,7 @@ import { isSignedIn, signOut } from './auth';
 import { AgreementPage } from './pages/AgreementPage';
 import { CasesPage } from './pages/CasesPage';
 import { SignInPage } from './pages/SignInPage';
+import { WhatsAppPage } from './pages/WhatsAppPage';
 import { Workspace } from './pages/Workspace';
 import s from './ui.module.css';
 
@@ -38,6 +39,7 @@ export function App() {
         {!agreement && signedIn && (
           <div className={s.topActions}>
             <button className={`${s.btn} ${s.ghost}`} onClick={() => navigate('/')}>My purchases</button>
+            <button className={`${s.btn} ${s.ghost}`} onClick={() => navigate('/whatsapp')}>WhatsApp</button>
             <button className={`${s.btn} ${s.ghost}`} onClick={() => { signOut(); setSignedIn(false); navigate('/'); }}>Sign out</button>
           </div>
         )}
@@ -45,6 +47,7 @@ export function App() {
       <main className={s.main} id="main">
         {agreement ? <AgreementPage token={agreement[1]} />
           : !signedIn ? <SignInPage onSignedIn={() => setSignedIn(true)} />
+            : path === '/whatsapp' ? <WhatsAppPage />
             : caseMatch ? <Workspace caseId={caseMatch[1]} onSessionExpired={() => setSignedIn(false)} />
               : <CasesPage />}
       </main>

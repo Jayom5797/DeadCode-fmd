@@ -1,6 +1,8 @@
+import { timingSafeEqual } from 'node:crypto';
 import { Unit, verifyChain } from '@findmydeal/core';
-import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyResultV2 } from 'aws-lambda';
+import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyResultV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
 import { z } from 'zod';
+import { GatewayInbound } from '../adapters/whatsapp';
 import { ProcurementService } from '../app/procurement';
 import { AppError } from '../errors';
 import { CaseService } from '../session/caseService';
@@ -9,7 +11,8 @@ import { Actor, BuyerProfile, Mandate } from '../session/events';
 type Event = APIGatewayProxyEventV2WithJWTAuthorizer;
 type Handler = (ctx: Ctx) => Promise<unknown>;
 interface Ctx { readonly params: Record<string, string>; readonly body: unknown; readonly actor: Actor; readonly event: Event }
-interface Route { readonly method: string; readonly pattern: RegExp; readonly keys: string[]; readonly handler: Handler; readonly isPublic: boolean }
+interface Route { readonly method: string; readonly pattern: RegExp; readonly keys: string[]; readonly handler: Handler; readonly access: Access }
+type Access = 'buyer' | 'public' | 'internal';
 
 /** Largest JSON body accepted (base64 uploads included). API Gateway caps payloads at 10 MB; Lambda at 6 MB. */
 export const MAX_BODY_BYTES = 5_900_000;
@@ -22,12 +25,13 @@ const parse = <T>(schema: z.ZodType<T>, v: unknown): T => {
   return r.data;
 };
 
-export function createRouter(svc: ProcurementService, cases: CaseService) {
+/** internalSecret: shared with the WhatsApp gateway for /internal/* calls. */
+export function createRouter(svc: ProcurementService, cases: CaseService, internalSecret: () => Promise<string>) {
   const routes: Route[] = [];
-  const add = (method: string, path: string, handler: Handler, isPublic = false): void => {
+  const add = (method: string, path: string, handler: Handler, access: Access = 'buyer'): void => {
     const keys: string[] = [];
     const pattern = new RegExp(`^${path.replace(/\{(\w+)\}/g, (_m, k: string) => { keys.push(k); return '([^/]+)'; })}$`);
-    routes.push({ method, pattern, keys, handler, isPublic });
+    routes.push({ method, pattern, keys, handler, access });
   };
 
   // Case
@@ -46,6 +50,7 @@ export function createRouter(svc: ProcurementService, cases: CaseService) {
   add('POST', '/cases/{caseId}/cancel', ({ actor, params, body }) => svc.cancel(params.caseId, actor, parse(z.object({ reason: z.string().min(1).max(500) }), body).reason));
 
   // Phase 1
+  add('GET', '/speech/status', async () => ({ serverSpeech: await svc.speechAvailable() }));
   add('POST', '/speech', ({ body }) => {
     const b = parse(z.object({ audioBase64: b64, mimeType: z.string().regex(/^audio\/[\w.+-]+(;.*)?$/), languageCode: z.string().nullable() }), body);
     return svc.transcribe(decode(b.audioBase64), b.mimeType, b.languageCode);
@@ -124,14 +129,25 @@ export function createRouter(svc: ProcurementService, cases: CaseService) {
   add('POST', '/cases/{caseId}/agreement', ({ actor, params, body }) => svc.issueAgreement(params.caseId, actor, parse(z.object({ send: z.boolean() }), body).send));
   add('POST', '/cases/{caseId}/payment', ({ actor, params }) => svc.createAdvancePaymentLink(params.caseId, actor));
 
+  // Internal: dealer messages from the WhatsApp gateway (shared secret, no sign-in)
+  add('POST', '/internal/whatsapp/inbound', ({ body }) => svc.ingestWhatsApp(parse(GatewayInbound, body)), 'internal');
+
   // Public (dealer) routes: token in path, no sign-in
-  add('GET', '/public/agreements/{token}', ({ params }) => svc.publicAgreement(params.token), true);
-  add('POST', '/public/agreements/{token}/otp', ({ params }) => svc.requestAcceptanceOtp(params.token), true);
+  add('GET', '/public/agreements/{token}', ({ params }) => svc.publicAgreement(params.token), 'public');
+  add('POST', '/public/agreements/{token}/otp', ({ params }) => svc.requestAcceptanceOtp(params.token), 'public');
   add('POST', '/public/agreements/{token}/accept', ({ params, body, event }) => svc.acceptAgreement(params.token, parse(z.object({ otp: z.string().regex(/^\d{6}$/) }), body).otp, {
     ip: event.requestContext.http.sourceIp, userAgent: event.requestContext.http.userAgent ?? '',
-  }), true);
+  }), 'public');
 
   return async function handle(event: Event): Promise<APIGatewayProxyResultV2> {
+    const res = await dispatch(event);
+    // One line per request (no bodies, no tokens) so failures the buyer saw are visible in CloudWatch.
+    const err = res.statusCode >= 400 ? (JSON.parse(res.body ?? '{}') as { error?: { code?: string; message?: string } }).error : undefined;
+    console.log(JSON.stringify({ level: res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info', msg: 'request', method: event.requestContext.http.method, path: event.rawPath.replace(/[A-Za-z0-9_-]{40,}/g, ':token'), status: res.statusCode, code: err?.code, error: err?.message }));
+    return res;
+  };
+
+  async function dispatch(event: Event): Promise<APIGatewayProxyStructuredResultV2 & { statusCode: number }> {
     const method = event.requestContext.http.method;
     // Served behind CloudFront at /api/* on the web app's domain.
     const path = event.rawPath.replace(/^\/api(?=\/)/, '');
@@ -140,7 +156,8 @@ export function createRouter(svc: ProcurementService, cases: CaseService) {
       if (!route) throw new AppError('NOT_FOUND', `No route ${method} ${path}`, 'Check the URL');
       const m = route.pattern.exec(path)!;
       const params = Object.fromEntries(route.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
-      const actor: Actor = route.isPublic ? { kind: 'system', component: 'public' } : buyerFrom(event);
+      if (route.access === 'internal') await requireSecret(event, internalSecret);
+      const actor: Actor = route.access === 'buyer' ? buyerFrom(event) : { kind: 'system', component: route.access };
       const raw = event.body ? (event.isBase64Encoded ? Buffer.from(event.body, 'base64').toString('utf8') : event.body) : undefined;
       if (raw && raw.length > MAX_BODY_BYTES) throw new AppError('VALIDATION', 'Request body too large', 'Use a smaller file');
       let body: unknown;
@@ -156,10 +173,15 @@ export function createRouter(svc: ProcurementService, cases: CaseService) {
       console.error(JSON.stringify({ level: 'error', msg: 'unhandled', method, path, error: (e as Error).message, stack: (e as Error).stack }));
       return json(500, { error: { code: 'INTERNAL', message: 'Something went wrong on our side', action: 'Try again; if it repeats, report the time of the error' } });
     }
-  };
+  }
 }
-
 export type ApiHandler = ReturnType<typeof createRouter>;
+
+async function requireSecret(event: Event, secret: () => Promise<string>): Promise<void> {
+  const given = Buffer.from(event.headers?.['x-fmd-gateway-secret'] ?? '');
+  const expected = Buffer.from(await secret());
+  if (!expected.length || given.length !== expected.length || !timingSafeEqual(given, expected)) throw new AppError('FORBIDDEN', 'Forbidden', 'Internal endpoint');
+}
 
 function buyerFrom(event: Event): Actor {
   const sub = event.requestContext.authorizer?.jwt?.claims?.sub;
@@ -172,7 +194,7 @@ function buyerId(actor: Actor): string {
   return actor.userId;
 }
 
-function json(statusCode: number, body: unknown): APIGatewayProxyResultV2 {
+function json(statusCode: number, body: unknown): APIGatewayProxyStructuredResultV2 & { statusCode: number } {
   return {
     statusCode,
     headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' },

@@ -4,7 +4,6 @@ import { Alarm, ComparisonOperator, TreatMissingData } from 'aws-cdk-lib/aws-clo
 import { SnsAction } from 'aws-cdk-lib/aws-cloudwatch-actions';
 import { ServicePrincipal } from 'aws-cdk-lib/aws-iam';
 import { IFunction } from 'aws-cdk-lib/aws-lambda';
-import { IQueue } from 'aws-cdk-lib/aws-sqs';
 import { Topic } from 'aws-cdk-lib/aws-sns';
 import { Construct } from 'constructs';
 import { PROJECT_TAG } from '../config';
@@ -13,10 +12,11 @@ export interface MonitoringProps {
   /** Monthly cost limit for resources tagged Project=FindMyDeal, in USD (AWS Budgets bills in USD). */
   readonly monthlyBudgetUsd: number;
   readonly functions: Readonly<Record<string, IFunction>>;
-  readonly deadLetterQueue: IQueue;
+  /** Extra alarms (e.g. the WhatsApp gateway status check) that should notify the alerts topic. */
+  readonly extraAlarms: readonly Alarm[];
 }
 
-/** Alerts that matter for a live product: budget, backend errors, dealer messages that failed to process. */
+/** Alerts that matter for a live product: budget, backend errors, WhatsApp gateway health. */
 export class Monitoring extends Construct {
   public readonly alerts: Topic;
   private readonly props: MonitoringProps;
@@ -61,13 +61,6 @@ export class Monitoring extends Construct {
         treatMissingData: TreatMissingData.NOT_BREACHING,
       }).addAlarmAction(action);
     }
-    new Alarm(this, 'InboundDeadLetters', {
-      alarmDescription: 'Dealer WhatsApp messages failed processing and are in the dead-letter queue',
-      metric: this.props.deadLetterQueue.metricApproximateNumberOfMessagesVisible({ period: Duration.minutes(5) }),
-      threshold: 1,
-      evaluationPeriods: 1,
-      comparisonOperator: ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
-      treatMissingData: TreatMissingData.NOT_BREACHING,
-    }).addAlarmAction(action);
+    for (const a of this.props.extraAlarms) a.addAlarmAction(action);
   }
 }

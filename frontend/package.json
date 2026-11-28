@@ -4,7 +4,9 @@
   "version": "0.1.0",
   "type": "module",
   "description": "FindMyDeal buyer workspace and dealer agreement page",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
@@ -13,7 +15,8 @@
   },
   "dependencies": {
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "socket.io-client": "^4.8.4"
   },
   "devDependencies": {
     "@findmydeal/backend": "file:../backend",

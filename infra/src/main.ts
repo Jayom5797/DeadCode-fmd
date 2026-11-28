@@ -18,12 +18,13 @@ const foundation = new FoundationStack(app, `${STACK_PREFIX}Foundation-${DEV.sta
 
 new AppStack(app, `${STACK_PREFIX}App-${DEV.stage}`, {
   env,
-  description: 'FindMyDeal application: sign-in, API, WhatsApp inbound, web app',
+  description: 'FindMyDeal application: sign-in, API, WhatsApp gateway, web app',
   target: DEV,
   table: foundation.purchases.table,
   evidenceBucket: foundation.evidence.ledgerBucket,
   uploadsBucket: foundation.evidence.uploadsBucket,
   webAssetPath: path.join(__dirname, '..', '..', 'frontend', 'dist'),
+  gatewayCodePath: path.join(__dirname, '..', '..', 'whatsapp-gateway'),
 });
 
 app.synth();
