@@ -153,6 +153,8 @@ export function createRouter(svc: ProcurementService, cases: CaseService) {
   };
 }
 
+export type ApiHandler = ReturnType<typeof createRouter>;
+
 function buyerFrom(event: Event): Actor {
   const sub = event.requestContext.authorizer?.jwt?.claims?.sub;
   if (typeof sub !== 'string' || !sub) throw new AppError('FORBIDDEN', 'Not signed in', 'Sign in again');

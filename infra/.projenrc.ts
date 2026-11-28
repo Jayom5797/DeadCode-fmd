@@ -20,9 +20,20 @@ const project = new awscdk.AwsCdkTypeScriptApp({
     `@aws-sdk/client-cost-explorer@${AWS_SDK_VERSION}`,
     `@aws-sdk/client-resource-groups-tagging-api@${AWS_SDK_VERSION}`,
     `@aws-sdk/client-s3@${AWS_SDK_VERSION}`,
+    `@aws-sdk/client-ssm@${AWS_SDK_VERSION}`,
     `@aws-sdk/client-sts@${AWS_SDK_VERSION}`,
   ],
+  devDeps: [
+    // Lambda handler code, bundled by NodejsFunction (esbuild, local, no Docker).
+    '@findmydeal/backend@file:../backend',
+    'esbuild',
+  ],
   eslintOptions: { dirs: ['src'], devdirs: ['test', 'build-tools', 'projenrc'] },
+  jestOptions: { jestConfig: { testTimeout: 120_000 } },
+});
+
+project.eslint?.addRules({
+  '@stylistic/max-len': ['error', { code: 200, ignoreUrls: true, ignoreStrings: true, ignoreTemplateLiterals: true, ignoreComments: true }],
 });
 
 // Operations tasks. See docs/OPERATIONS.md.
@@ -35,6 +46,10 @@ project.addTask('fmd:destroy', {
   description: 'Delete ALL FindMyDeal AWS infrastructure. Requires: --confirm FindMyDeal (or --dry-run)',
   exec: run('destroy.ts'),
   receiveArgs: true,
+});
+project.addTask('fmd:build-all', {
+  description: 'Build core, backend and frontend (required before synth/deploy)',
+  exec: 'cd ../core && npx projen build && cd ../backend && npx projen build && cd ../frontend && npm run build',
 });
 
 project.synth();

@@ -9,6 +9,7 @@
 import { CloudFormationClient, DeleteStackCommand, DescribeStacksCommand } from '@aws-sdk/client-cloudformation';
 import { CloudWatchLogsClient, DeleteLogGroupCommand } from '@aws-sdk/client-cloudwatch-logs';
 import { DeleteObjectsCommand, ListObjectVersionsCommand, S3Client } from '@aws-sdk/client-s3';
+import { DeleteParametersCommand, SSMClient } from '@aws-sdk/client-ssm';
 import { assertTargetAccount, inventory, Inventory, REGIONS } from './lib/inventory';
 import { bucketNameFromArn, chunk, parseDestroyArgs, sleep } from './lib/util';
 
@@ -89,6 +90,12 @@ async function destroyRegion(region: string): Promise<void> {
     await new CloudWatchLogsClient({ region }).send(new DeleteLogGroupCommand({ logGroupName: g }));
     console.log(`  deleted log group ${g}`);
   }
+  // Integration keys are created by hand under the project path (docs/OPERATIONS.md).
+  const ssm = new SSMClient({ region });
+  for (const batch of chunk(after.parameters, 10)) {
+    await ssm.send(new DeleteParametersCommand({ Names: batch }));
+    batch.forEach((n) => console.log(`  deleted parameter ${n}`));
+  }
 }
 
 function printPlan(region: string, inv: Inventory): void {
@@ -96,7 +103,8 @@ function printPlan(region: string, inv: Inventory): void {
   inv.stacks.forEach((s) => console.log(`  stack     ${s.StackName}`));
   inv.taggedArns.forEach((a) => console.log(`  resource  ${a}`));
   inv.logGroups.forEach((g) => console.log(`  log group ${g}`));
-  if (!inv.stacks.length && !inv.taggedArns.length && !inv.logGroups.length) console.log('  nothing');
+  inv.parameters.forEach((p) => console.log(`  parameter ${p}`));
+  if (!inv.stacks.length && !inv.taggedArns.length && !inv.logGroups.length && !inv.parameters.length) console.log('  nothing');
 }
 
 async function main(): Promise<void> {
@@ -111,12 +119,13 @@ async function main(): Promise<void> {
   console.log('\nFinal scan:');
   for (const region of REGIONS) {
     const inv = await inventory(region);
-    const n = inv.stacks.length + inv.taggedArns.length + inv.logGroups.length;
+    const n = inv.stacks.length + inv.taggedArns.length + inv.logGroups.length + inv.parameters.length;
     leftovers += n;
     console.log(`  [${region}] ${n === 0 ? 'clean' : `${n} item(s) remain`}`);
     inv.stacks.forEach((s) => console.log(`    stack ${s.StackName} ${s.StackStatus} ${s.StackStatusReason ?? ''}`));
     inv.taggedArns.forEach((a) => console.log(`    resource ${a}`));
     inv.logGroups.forEach((g) => console.log(`    log group ${g}`));
+    inv.parameters.forEach((p) => console.log(`    parameter ${p}`));
   }
   if (leftovers) {
     console.error('\nSome items remain. The tagging index can lag a few minutes after deletion; run fmd:status again before acting.');

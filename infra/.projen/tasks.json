@@ -167,6 +167,15 @@
         }
       ]
     },
+    "fmd:build-all": {
+      "name": "fmd:build-all",
+      "description": "Build core, backend and frontend (required before synth/deploy)",
+      "steps": [
+        {
+          "exec": "cd ../core && npx projen build && cd ../backend && npx projen build && cd ../frontend && npm run build"
+        }
+      ]
+    },
     "fmd:destroy": {
       "name": "fmd:destroy",
       "description": "Delete ALL FindMyDeal AWS infrastructure. Requires: --confirm FindMyDeal (or --dry-run)",
@@ -305,6 +314,7 @@
           "execArgs": [
             "npm",
             "update",
+            "@findmydeal/backend",
             "@stylistic/eslint-plugin",
             "@types/jest",
             "@types/node",
@@ -326,6 +336,7 @@
             "@aws-sdk/client-cost-explorer",
             "@aws-sdk/client-resource-groups-tagging-api",
             "@aws-sdk/client-s3",
+            "@aws-sdk/client-ssm",
             "@aws-sdk/client-sts",
             "aws-cdk-lib",
             "cdk-iam-floyd",

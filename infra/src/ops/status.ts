@@ -37,6 +37,8 @@ async function main(): Promise<void> {
     }
     console.log(`Log groups (${inv.logGroups.length}):`);
     inv.logGroups.forEach((g) => console.log(`  ${g}`));
+    console.log(`SSM parameters (${inv.parameters.length}):`);
+    inv.parameters.forEach((p) => console.log(`  ${p}`));
   }
   console.log(`\nMonth-to-date cost for ${PROJECT_TAG.key}=${PROJECT_TAG.value}: ${await monthToDateCost()}`);
 }

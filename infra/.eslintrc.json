@@ -125,12 +125,11 @@
     "@stylistic/max-len": [
       "error",
       {
-        "code": 150,
+        "code": 200,
         "ignoreUrls": true,
         "ignoreStrings": true,
         "ignoreTemplateLiterals": true,
-        "ignoreComments": true,
-        "ignoreRegExpLiterals": true
+        "ignoreComments": true
       }
     ],
     "@stylistic/quote-props": [

@@ -1,8 +1,9 @@
 import { CloudFormationClient, DescribeStacksCommand, Stack } from '@aws-sdk/client-cloudformation';
 import { CloudWatchLogsClient, DescribeLogGroupsCommand } from '@aws-sdk/client-cloudwatch-logs';
 import { GetResourcesCommand, ResourceGroupsTaggingAPIClient } from '@aws-sdk/client-resource-groups-tagging-api';
+import { GetParametersByPathCommand, SSMClient } from '@aws-sdk/client-ssm';
 import { GetCallerIdentityCommand, STSClient } from '@aws-sdk/client-sts';
-import { DEV, PROJECT_NAME, PROJECT_TAG, STACK_PREFIX } from '../../config';
+import { DEV, PROJECT_NAME, PROJECT_TAG, SSM_ROOT, STACK_PREFIX } from '../../config';
 
 /** us-east-1 holds global resources (CloudFront, ACM for CloudFront, WAF for CloudFront). */
 export const REGIONS = [DEV.region, 'us-east-1'] as const;
@@ -11,6 +12,20 @@ export interface Inventory {
   readonly stacks: Stack[];
   readonly taggedArns: string[];
   readonly logGroups: string[];
+  /** SSM parameters under the project path (hand-made integration keys and CDK-made ones). */
+  readonly parameters: string[];
+}
+
+export async function listProjectParameters(region: string): Promise<string[]> {
+  const ssm = new SSMClient({ region });
+  const out: string[] = [];
+  let NextToken: string | undefined;
+  do {
+    const page = await ssm.send(new GetParametersByPathCommand({ Path: SSM_ROOT, Recursive: true, NextToken }));
+    out.push(...(page.Parameters ?? []).map((p) => p.Name!).filter(Boolean));
+    NextToken = page.NextToken;
+  } while (NextToken);
+  return out;
 }
 
 /** Abort unless the credentials point at the configured account. */
@@ -66,8 +81,8 @@ export async function listProjectLogGroups(region: string): Promise<string[]> {
 }
 
 export async function inventory(region: string): Promise<Inventory> {
-  const [stacks, taggedArns, logGroups] = await Promise.all([
-    listProjectStacks(region), listTaggedArns(region), listProjectLogGroups(region),
+  const [stacks, taggedArns, logGroups, parameters] = await Promise.all([
+    listProjectStacks(region), listTaggedArns(region), listProjectLogGroups(region), listProjectParameters(region),
   ]);
-  return { stacks, taggedArns, logGroups };
+  return { stacks, taggedArns, logGroups, parameters };
 }

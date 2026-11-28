@@ -9,7 +9,9 @@ import { AppError } from '../errors';
  * media messages are logged and the dealer's caption, if any, is ingested (docs/PENDING.md).
  * Failures are logged and rethrown so SNS retries and the DLQ captures them.
  */
-export function createInboundHandler(svc: ProcurementService) {
+export type InboundHandler = (event: SNSEvent) => Promise<void>;
+
+export function createInboundHandler(svc: ProcurementService): InboundHandler {
   return async function handle(event: SNSEvent): Promise<void> {
     for (const record of event.Records) {
       const messages = parseInbound(record.Sns.Message);
