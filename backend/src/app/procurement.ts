@@ -32,7 +32,8 @@ export interface Integrations {
 
 export interface Limits {
   readonly llmTokenBudgetPerCase: number;
-  readonly appBaseUrl: string;
+  /** Public web app URL for dealer links; resolved lazily (SSM) to avoid a deploy-time cycle. */
+  readonly appBaseUrl: () => Promise<string>;
 }
 
 /** Web results per research query; two queries per item. */
@@ -82,6 +83,16 @@ export class ProcurementService {
     const specs = Object.fromEntries(state.lineOrder.map((id) => [id, specAttributes(state.lines[id])]));
     const evaluation = state.requirement && currentQuotes(state).length ? await this.evaluate(state) : null;
     return { state, next: nextStep(state), specs, evaluation };
+  }
+
+  /** Evidence content for the buyer: text inline, binary as base64. Integrity is checked against the recorded hash. */
+  async evidence(caseId: string, actor: Actor, evidenceId: string): Promise<{ evidence: CaseState['evidence'][string]; text: string | null; base64: string | null }> {
+    const state = await this.cases.get(caseId, actor);
+    const ev = state.evidence[evidenceId];
+    if (!ev) throw new AppError('NOT_FOUND', 'Evidence not found', 'Choose an evidence item from the case');
+    const body = await this.cases.readEvidence(state, evidenceId);
+    const isText = ev.mimeType?.startsWith('text/') ?? false;
+    return { evidence: ev, text: isText ? new TextDecoder().decode(body) : null, base64: isText ? null : Buffer.from(body).toString('base64') };
   }
 
   cancel(caseId: string, actor: Actor, reason: string): Promise<CaseState> {
@@ -429,7 +440,7 @@ export class ProcurementService {
     const th = await tokenHash(token);
     const next = await this.cases.dispatch(caseId, actor, [ev, { type: 'agreement.issued', agreementId, quoteId: quote.quoteId, sha256, tokenHash: th, evidenceId: ev.evidence.evidenceId }]);
     await this.repo.putIndex('agreementToken', th, caseId, agreementId);
-    const link = `${this.limits.appBaseUrl.replace(/\/$/, '')}/agreement/${token}`;
+    const link = `${(await this.limits.appBaseUrl()).replace(/\/$/, '')}/agreement/${token}`;
     if (!send || !dealer.phoneE164) return { state: next, link, sent: false, sendError: dealer.phoneE164 ? null : 'Dealer has no phone number' };
     try {
       await this.x.messenger.sendText(dealer.phoneE164, `Namaste ${dealer.name}, ${state.buyer.businessName} has approved your quotation. Please review and accept the purchase agreement: ${link}`);

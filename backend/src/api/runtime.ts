@@ -34,6 +34,9 @@ export function buildRuntime(env: NodeJS.ProcessEnv = process.env) {
       rfqTemplate: cfg.WHATSAPP_RFQ_TEMPLATE,
       templateLanguage: cfg.WHATSAPP_TEMPLATE_LANGUAGE,
     }),
-  }, { llmTokenBudgetPerCase: cfg.LLM_TOKEN_BUDGET_PER_CASE, appBaseUrl: cfg.APP_BASE_URL });
+  }, {
+    llmTokenBudgetPerCase: cfg.LLM_TOKEN_BUDGET_PER_CASE,
+    appBaseUrl: cfg.APP_BASE_URL ? async () => cfg.APP_BASE_URL! : () => secrets.get('App base URL', 'SSM_APP_BASE_URL', cfg.SSM_APP_BASE_URL),
+  });
   return { cfg, cases, svc, repo };
 }

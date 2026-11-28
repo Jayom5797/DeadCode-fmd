@@ -10,8 +10,9 @@ const Env = z.object({
   TABLE_NAME: z.string().min(1),
   EVIDENCE_BUCKET: z.string().min(1),
   UPLOADS_BUCKET: z.string().min(1),
-  /** Public base URL of the web app, used in dealer agreement links. */
-  APP_BASE_URL: z.url(),
+  /** Public base URL of the web app for dealer agreement links: a URL, or an SSM parameter holding one. */
+  APP_BASE_URL: z.url().optional(),
+  SSM_APP_BASE_URL: z.string().optional(),
   BEDROCK_MODEL_ID: z.string().min(1),
   BEDROCK_VISION_MODEL_ID: z.string().min(1),
   /** Per-case cap on LLM tokens (input + output). */
@@ -23,7 +24,7 @@ const Env = z.object({
   WHATSAPP_META_API_VERSION: z.string().regex(/^v\d+\.\d+$/).optional(),
   WHATSAPP_RFQ_TEMPLATE: z.string().optional(),
   WHATSAPP_TEMPLATE_LANGUAGE: z.string().optional(),
-});
+}).refine((e) => !!e.APP_BASE_URL !== !!e.SSM_APP_BASE_URL, { message: 'Set exactly one of APP_BASE_URL or SSM_APP_BASE_URL', path: ['APP_BASE_URL'] });
 
 export type AppConfig = z.infer<typeof Env>;
 

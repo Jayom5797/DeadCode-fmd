@@ -137,6 +137,8 @@ describe('secrets, telephony, config, evidence store', () => {
     const env = { AWS_REGION: 'ap-south-1', TABLE_NAME: 't', EVIDENCE_BUCKET: 'e', UPLOADS_BUCKET: 'u', APP_BASE_URL: 'https://app.example', BEDROCK_MODEL_ID: 'm', BEDROCK_VISION_MODEL_ID: 'v', LLM_TOKEN_BUDGET_PER_CASE: '200000' };
     expect(loadConfig(env).LLM_TOKEN_BUDGET_PER_CASE).toBe(200000);
     expect(() => loadConfig({ ...env, APP_BASE_URL: 'nope' })).toThrow(/APP_BASE_URL/);
+    expect(() => loadConfig({ ...env, SSM_APP_BASE_URL: '/x' })).toThrow(/exactly one/);
+    expect(loadConfig({ ...env, APP_BASE_URL: undefined, SSM_APP_BASE_URL: '/x' }).SSM_APP_BASE_URL).toBe('/x');
   });
   test('memory evidence store round-trips and reports missing objects', async () => {
     const s = new MemoryEvidenceStore();

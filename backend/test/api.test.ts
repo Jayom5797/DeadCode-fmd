@@ -27,10 +27,15 @@ describe('HTTP router', () => {
     expect((await call('GET', `/cases/${caseId}`, undefined, 'u2')).statusCode).toBe(404);
     const req = await call('POST', `/cases/${caseId}/request`, { transcript: 'hinges chahiye', language: 'hinglish' });
     expect(JSON.parse(req.body!).lineOrder).toEqual(['L1']);
+    expect((await call('GET', `/api/cases/${caseId}`)).statusCode).toBe(200);
     const view = JSON.parse((await call('GET', `/cases/${caseId}`)).body!);
     expect(view.next).toEqual({ kind: 'research', lineId: 'L1', itemName: 'door hinge' });
     const ledger = JSON.parse((await call('GET', `/cases/${caseId}/ledger`)).body!);
     expect(ledger.verification.valid).toBe(true);
+    const evId = view.state.request.evidenceId;
+    const evidence = JSON.parse((await call('GET', `/cases/${caseId}/evidence/${evId}`)).body!);
+    expect(evidence.text).toBe('hinges chahiye');
+    expect((await call('GET', `/cases/${caseId}/evidence/nope`)).statusCode).toBe(404);
   });
 
   test('rejects unauthenticated, invalid and unknown requests with actionable errors', async () => {

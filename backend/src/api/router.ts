@@ -38,6 +38,7 @@ export function createRouter(svc: ProcurementService, cases: CaseService) {
     const chain = await cases.chain(params.caseId, actor);
     return { entries: chain, verification: await verifyChain(chain) };
   });
+  add('GET', '/cases/{caseId}/evidence/{evidenceId}', ({ actor, params }) => svc.evidence(params.caseId, actor, params.evidenceId));
   add('POST', '/cases/{caseId}/cancel', ({ actor, params, body }) => svc.cancel(params.caseId, actor, parse(z.object({ reason: z.string().min(1).max(500) }), body).reason));
 
   // Phase 1
@@ -126,7 +127,8 @@ export function createRouter(svc: ProcurementService, cases: CaseService) {
 
   return async function handle(event: Event): Promise<APIGatewayProxyResultV2> {
     const method = event.requestContext.http.method;
-    const path = event.rawPath;
+    // Served behind CloudFront at /api/* on the web app's domain.
+    const path = event.rawPath.replace(/^\/api(?=\/)/, '');
     try {
       const route = routes.find((r) => r.method === method && r.pattern.test(path));
       if (!route) throw new AppError('NOT_FOUND', `No route ${method} ${path}`, 'Check the URL');

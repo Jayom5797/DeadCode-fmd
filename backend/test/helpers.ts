@@ -75,7 +75,7 @@ export function harness(outputs: Record<string, unknown[]>, opts: { search?: Web
   const messenger = new RecordingMessenger();
   const maps = opts.maps ?? new FakeMaps();
   const svc = new ProcurementService(cases, repo, { llm, search: opts.search ?? new FakeSearch({}), maps, messenger, speech: noSpeech }, {
-    llmTokenBudgetPerCase: 100_000, appBaseUrl: 'https://app.example.in', ...opts.limits,
+    llmTokenBudgetPerCase: 100_000, appBaseUrl: async () => 'https://app.example.in', ...opts.limits,
   });
   return { repo, store, cases, llm, messenger, maps, svc, clock };
 }
