@@ -6,3 +6,6 @@ dist/
 coverage/
 *.log
 .DS_Store
+
+# Kiro steering is local to this machine, not project code
+.kiro/steering/
