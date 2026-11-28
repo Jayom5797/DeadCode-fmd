@@ -1,6 +1,7 @@
 export type DomainErrorCode =
   | 'INVALID_AMOUNT'
   | 'UNKNOWN_HSN'
+  | 'GST_RATE_UNKNOWN'
   | 'UNSUPPORTED_RATE'
   | 'FREIGHT_UNKNOWN'
   | 'LINE_NOT_QUOTED'

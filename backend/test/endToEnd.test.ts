@@ -245,6 +245,57 @@ describe('end-to-end procurement (100 safety doors)', () => {
     await expect(h.cases.get(id, buyer)).rejects.toThrow(AppError);
   });
 
+  test('HSN: find online and accept, or skip so the dealer states HSN and GST rate', async () => {
+    const sc = scripted() as Record<string, unknown[]>;
+    (sc['spec research'] as { hsn: unknown }[]).forEach((r) => { r.hsn = null; });
+    sc['hsn lookup'] = [{ hsn: { code: '8302', sourceUrl: HSN_PAGE.url, evidence: 'fall under HSN code 8302' }, gstRatePercent: null }];
+    const quoteLines = (gst: unknown) => [
+      { lineId: 'L1', unitPriceRupees: 48, priceQuote: 'Hinge Rs 48', offeredSpecs: [], gstRatePercent: null },
+      { lineId: 'L2', unitPriceRupees: 122, priceQuote: 'handle Rs 122', offeredSpecs: [], gstRatePercent: gst },
+    ];
+    const terms = {
+      isQuote: true, priceBasis: { value: 'exclusiveOfGst', quote: 'GST extra' }, freight: { kind: 'charged', amountRupees: 3400, quote: 'Transport 3400' },
+      deliveryDays: { value: 5, quote: 'Delivery 5 days' }, payment: { advancePercent: 50, balanceDue: 'beforeDispatch', netDays: null, quote: '50% advance, balance before dispatch' }, upiId: null, gstin: null,
+    };
+    sc['quote extraction'] = [{ ...terms, lines: quoteLines(null) }, { ...terms, lines: quoteLines({ value: 18, quote: 'Handle GST 18%' }) }];
+    const h = harness(sc, { search: new FakeSearch({ hinge: [HINGE_GUIDE, HSN_PAGE], handle: [HANDLE_GUIDE] }) });
+    const { svc } = h;
+    const id = (await svc.open(buyer, profile)).caseId;
+    await svc.captureRequest(id, buyer, transcript, 'hinglish');
+    await svc.researchLine(id, buyer, 'L1');
+    await svc.researchLine(id, buyer, 'L2');
+    const answers = [['L1', 'size', '100 mm'], ['L1', 'material', 'Mild steel, zinc-plated'], ['L1', 'type', 'Butt hinge, ball bearing'], ['L2', 'type', 'D-pull, 300 mm'], ['L2', 'material', 'SS 304']];
+    for (const [l, k, val] of answers) await svc.answerSpec(id, buyer, l, k, val);
+    await svc.setQuantity(id, buyer, 'L1', { total: 300 }, 'pcs');
+    await svc.setQuantity(id, buyer, 'L2', { total: 100 }, 'pcs');
+    expect((await svc.view(id, buyer)).next).toEqual({ kind: 'hsn', lineId: 'L1', itemName: 'door hinge', suggestion: null });
+    await expect(svc.acceptHsnSuggestion(id, buyer, 'L1')).rejects.toThrow(/No HSN suggestion/);
+
+    let s = await svc.findHsn(id, buyer, 'L1');
+    expect(s.lines.L1.hsnSuggestion).toMatchObject({ code: '8302', gstRateBp: null, sourceIds: [expect.any(String)] });
+    s = await svc.acceptHsnSuggestion(id, buyer, 'L1');
+    expect(s.lines.L1.hsnCode).toBe('8302');
+    expect((await svc.view(id, buyer)).next).toMatchObject({ kind: 'hsn', lineId: 'L2' });
+    await expect(svc.confirmRequirement(id, buyer, null)).rejects.toThrow(/not complete/);
+    await svc.skipHsn(id, buyer, 'L2');
+    expect((await svc.view(id, buyer)).next).toEqual({ kind: 'ready' });
+    s = await svc.confirmRequirement(id, buyer, null);
+    expect(s.requirement!.lines[1]).toMatchObject({ hsnCode: null, gstRateBp: null });
+
+    s = await svc.addDealer(id, buyer, { name: 'Naroda Metal Fittings', city: 'Ahmedabad', stateCode: '24', phoneE164: '+919800000002', address: null, source: 'buyer', sourceRef: null, location: null });
+    const dealerId = Object.keys(s.dealers)[0];
+    expect((await svc.previewOutreach(id, buyer))[0].text).toMatch(/the HSN code and GST rate/);
+    s = await svc.ingestDealerMessage(id, buyer, dealerId, 'Hinge Rs 48, handle Rs 122, GST extra. Transport 3400. Delivery 5 days. 50% advance, balance before dispatch.');
+    expect(s.followups[dealerId]).toEqual(['HSN code and GST rate for door handle']);
+    let v = await svc.view(id, buyer);
+    expect(v.evaluation!.recommendation.evaluations[0].notComparableReason?.code).toBe('GST_RATE_UNKNOWN');
+    await svc.ingestDealerMessage(id, buyer, dealerId, 'Handle GST 18%');
+    v = await svc.view(id, buyer);
+    const e = v.evaluation!.recommendation.evaluations.find((x) => x.comparable)!;
+    expect(e.cost!.lines.find((l) => l.lineId === 'L2')!.rateBp).toBe(1800);
+    expect(e.cost!.totalPaise).toBe(3_540_000);
+  });
+
   test('outreach failures are recorded, not hidden', async () => {
     const h = harness(scripted(), { search: new FakeSearch({ hinge: [HINGE_GUIDE, HSN_PAGE], handle: [HANDLE_GUIDE] }) });
     const id = await readyCase(h);

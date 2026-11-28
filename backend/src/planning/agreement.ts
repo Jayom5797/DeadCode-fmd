@@ -31,7 +31,7 @@ export function renderAgreement(a: AgreementInput): string {
   const lines = a.requirement.lines.map((rl, i) => {
     const cl = a.cost.lines.find((l) => l.lineId === rl.lineId)!;
     const specs = rl.specs.map((s) => `${s.label}: ${s.value}`).join('; ');
-    return `  ${i + 1}. ${rl.itemName} (HSN ${rl.hsnCode}) - ${rl.quantity} ${rl.unit} x ${formatInr(cl.unitPaise)} = ${formatInr(cl.taxablePaise)}\n     Specification: ${specs}`;
+    return `  ${i + 1}. ${rl.itemName} (HSN ${rl.hsnCode ?? 'as stated by supplier'}, GST ${cl.rateBp / 100}%) - ${rl.quantity} ${rl.unit} x ${formatInr(cl.unitPaise)} = ${formatInr(cl.taxablePaise)}\n     Specification: ${specs}`;
   });
   const g = a.cost.gst;
   const tax = a.cost.supplyType === 'intraState' ? `CGST ${formatInr(g.cgst)} + SGST ${formatInr(g.sgst)}` : `IGST ${formatInr(g.igst)}`;

@@ -76,8 +76,13 @@ export function createRouter(svc: ProcurementService, cases: CaseService, intern
     const b = parse(z.object({ total: z.number().int().positive().optional(), perUsageUnit: z.number().int().positive().optional(), unit: Unit }), body);
     return svc.setQuantity(params.caseId, actor, params.lineId, { total: b.total, perUsageUnit: b.perUsageUnit }, b.unit);
   });
-  add('POST', '/cases/{caseId}/lines/{lineId}/hsn', ({ actor, params, body }) =>
-    svc.setHsn(params.caseId, actor, params.lineId, parse(z.object({ hsnCode: z.string().regex(/^\d{4,8}$/) }), body).hsnCode));
+  add('POST', '/cases/{caseId}/lines/{lineId}/hsn', ({ actor, params, body }) => {
+    const b = parse(z.object({ hsnCode: z.string().regex(/^\d{4,8}$/), gstRatePercent: z.number().min(0).max(100).optional() }), body);
+    return svc.setHsn(params.caseId, actor, params.lineId, b.hsnCode, b.gstRatePercent);
+  });
+  add('POST', '/cases/{caseId}/lines/{lineId}/hsn/skip', ({ actor, params }) => svc.skipHsn(params.caseId, actor, params.lineId));
+  add('POST', '/cases/{caseId}/lines/{lineId}/hsn/find', ({ actor, params }) => svc.findHsn(params.caseId, actor, params.lineId));
+  add('POST', '/cases/{caseId}/lines/{lineId}/hsn/accept', ({ actor, params }) => svc.acceptHsnSuggestion(params.caseId, actor, params.lineId));
   add('POST', '/cases/{caseId}/requirement/confirm', ({ actor, params, body }) =>
     svc.confirmRequirement(params.caseId, actor, parse(z.object({ requiredWithinDays: z.number().int().positive().max(365).nullable() }), body).requiredWithinDays));
 

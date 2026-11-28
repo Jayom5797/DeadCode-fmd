@@ -55,8 +55,24 @@ describe('landedCost', () => {
     expect(() => landedCost(requirement, q)).toThrow(DomainError);
   });
 
-  test('unknown HSN blocks costing', () => {
+  test('no known GST rate blocks costing; it is never assumed', () => {
     const r = Requirement.parse({ ...requirement, lines: [{ ...requirement.lines[0], hsnCode: '7216' }, requirement.lines[1]] });
-    expect(() => landedCost(r, quote('B'))).toThrow(/HSN 7216/);
+    expect(() => landedCost(r, quote('B'))).toThrow(/GST rate for Butt hinge is not known/);
+    const noHsn = Requirement.parse({ ...requirement, lines: [{ ...requirement.lines[0], hsnCode: null }, requirement.lines[1]] });
+    expect(() => landedCost(noHsn, quote('B'))).toThrow(DomainError);
+  });
+
+  test('without HSN, the dealer-stated GST rate is used', () => {
+    const noHsn = Requirement.parse({ ...requirement, lines: [{ ...requirement.lines[0], hsnCode: null }, requirement.lines[1]] });
+    const q = quote('B');
+    const stated = { ...q, lines: q.lines.map((l) => (l.lineId === 'hinge' ? { ...l, statedGstRateBp: 1200 } : l)) };
+    const c = landedCost(noHsn, stated);
+    expect(c.lines.find((l) => l.lineId === 'hinge')!.rateBp).toBe(1200);
+    expect(c.lines.find((l) => l.lineId === 'hinge')!.gst.igst).toBe(1_440_000 * 12 / 100);
+  });
+
+  test('a buyer-confirmed rate overrides the HSN table', () => {
+    const r = Requirement.parse({ ...requirement, lines: [{ ...requirement.lines[0], gstRateBp: 500 }, requirement.lines[1]] });
+    expect(landedCost(r, quote('B')).lines[0].rateBp).toBe(500);
   });
 });

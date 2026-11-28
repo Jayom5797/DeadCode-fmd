@@ -82,8 +82,14 @@ export const CaseEvent = z.discriminatedUnion('type', [
     quantity: z.number().int().positive().optional(),
     unit: Unit.optional(),
     hsnCode: z.string().regex(/^\d{4,8}$/).optional(),
+    /** GST rate the buyer confirmed (basis points), e.g. from an old bill or an accepted web suggestion. */
+    gstRateBp: z.number().int().min(0).max(10_000).optional(),
     sourceId: Id,
   }),
+  /** Buyer does not know the HSN; dealers are asked for HSN and GST rate instead. */
+  e('hsn.skipped', { lineId: Id }),
+  /** HSN (and GST rate, when stated) found on the web with verbatim evidence; needs the buyer's confirmation. */
+  e('hsn.suggested', { lineId: Id, code: z.string().regex(/^\d{4,8}$/).nullable(), gstRateBp: z.number().int().min(0).max(10_000).nullable(), sourceIds: z.array(Id) }),
   /** label is required when the buyer adds a spec that research did not list. */
   e('spec.confirmed', { lineId: Id, key: z.string().regex(/^[a-z][a-zA-Z0-9]*$/), label: z.string().min(1).optional(), value: z.string().min(1), sourceId: Id }),
   e('requirement.confirmed', { requiredWithinDays: z.number().int().positive().nullable() }),

@@ -1,5 +1,5 @@
 import {
-  checkClaims, evaluateQuotes, finalizeBlockers, formatInr, landedCost, Quote, Recommendation, Requirement,
+  checkClaims, evaluateQuotes, finalizeBlockers, formatInr, landedCost, lineGstRate, Quote, Recommendation, Requirement,
 } from '@findmydeal/core';
 import { Maps, PlaceCandidate, stateCodeFor } from '../adapters/maps';
 import { SpeechToText, Transcription } from '../adapters/speech';
@@ -8,7 +8,7 @@ import { WebSearch } from '../adapters/webSearch';
 import { GatewayInbound, Messenger } from '../adapters/whatsapp';
 import { AppError } from '../errors';
 import {
-  ChecklistForExtraction, countsFor, extractDocument, extractQuote, extractRequest, extractResearch, groundResearch, LineForQuote, SearchResult,
+  ChecklistForExtraction, countsFor, extractDocument, extractHsn, extractQuote, extractRequest, extractResearch, groundHsn, groundResearch, LineForQuote, SearchResult,
 } from '../interpretation/extractors';
 import { ContentPart, ExtractResult, StructuredLlm } from '../interpretation/llm';
 import { agreementHash, describePayment, renderAgreement } from '../planning/agreement';
@@ -225,9 +225,49 @@ export class ProcurementService {
     return this.cases.dispatch(caseId, actor, [ev, { type: 'item.updated', lineId, quantity, unit, sourceId: ev.evidence.evidenceId }]);
   }
 
-  async setHsn(caseId: string, actor: Actor, lineId: string, hsnCode: string): Promise<CaseState> {
-    const ev = await this.cases.storeTextEvidence(caseId, 'buyerAnswer', 'Buyer answer: HSN code', `${lineId}.hsnCode = ${hsnCode}`);
-    return this.cases.dispatch(caseId, actor, [ev, { type: 'item.updated', lineId, hsnCode, sourceId: ev.evidence.evidenceId }]);
+  /** HSN typed by the buyer (from an old bill), with the GST rate if they know it. */
+  async setHsn(caseId: string, actor: Actor, lineId: string, hsnCode: string, gstRatePercent?: number): Promise<CaseState> {
+    const gstRateBp = gstRatePercent === undefined ? undefined : percentToBp(gstRatePercent);
+    const ev = await this.cases.storeTextEvidence(caseId, 'buyerAnswer', 'Buyer answer: HSN code', `${lineId}.hsnCode = ${hsnCode}${gstRatePercent === undefined ? '' : `; GST ${gstRatePercent}%`}`);
+    return this.cases.dispatch(caseId, actor, [ev, { type: 'item.updated', lineId, hsnCode, ...(gstRateBp === undefined ? {} : { gstRateBp }), sourceId: ev.evidence.evidenceId }]);
+  }
+
+  /** Buyer does not have the HSN; dealers will be asked for HSN and GST rate. */
+  skipHsn(caseId: string, actor: Actor, lineId: string): Promise<CaseState> {
+    return this.cases.dispatch(caseId, actor, [{ type: 'hsn.skipped', lineId }]);
+  }
+
+  /** Looks up HSN and GST rate on the web; result is a suggestion the buyer must accept. */
+  async findHsn(caseId: string, actor: Actor, lineId: string): Promise<CaseState> {
+    const state = await this.cases.get(caseId, actor);
+    this.checkBudget(state);
+    const line = state.lines[lineId];
+    if (!line) throw new AppError('NOT_FOUND', `Unknown item ${lineId}`, 'Refresh the case');
+    const specs = specAttributes(line).filter((a) => a.value).map((a) => `${a.label} ${a.value}`).join(', ');
+    const queries = [`${line.item.itemName} HSN code GST rate India`, `${line.item.searchQuery} HSN code`];
+    const results = dedupeResults((await Promise.all(queries.map((q) => this.x.search.search(q, RESEARCH_RESULTS_PER_QUERY)))).flat());
+    if (!results.length) throw new AppError('EXTERNAL_API', 'Web search returned no results', 'Skip the HSN; dealers will be asked for it');
+    const r = await extractHsn(this.x.llm, line.item.itemName, specs, results);
+    const g = groundHsn(r.value, results);
+    const urls = [...new Set([g.hsn?.sourceUrl, g.gstRatePercent?.sourceUrl].filter((u): u is string => !!u))];
+    const evEvents: Ev[] = [];
+    for (const url of urls) {
+      const src = results.find((x) => x.url === url)!;
+      evEvents.push(await this.cases.storeTextEvidence(caseId, 'webSource', src.title.slice(0, 200) || url, `${src.title}\n${url}\n\n${src.content}`, { url }));
+    }
+    return this.cases.dispatch(caseId, actor, [
+      ...evEvents,
+      { type: 'hsn.suggested', lineId, code: g.hsn?.code ?? null, gstRateBp: g.gstRatePercent ? percentToBp(g.gstRatePercent.value) : null, sourceIds: evEvents.map((e) => (e as Extract<Ev, { type: 'evidence.added' }>).evidence.evidenceId) },
+      this.usage('hsn lookup', r),
+    ]);
+  }
+
+  /** Buyer accepts the web suggestion; the cited page is the evidence. */
+  async acceptHsnSuggestion(caseId: string, actor: Actor, lineId: string): Promise<CaseState> {
+    const state = await this.cases.get(caseId, actor);
+    const sug = state.lines[lineId]?.hsnSuggestion;
+    if (!sug?.code || !sug.sourceIds.length) throw new AppError('INVALID_TRANSITION', 'No HSN suggestion to accept', 'Find it online first, enter it, or skip');
+    return this.cases.dispatch(caseId, actor, [{ type: 'item.updated', lineId, hsnCode: sug.code, ...(sug.gstRateBp === null ? {} : { gstRateBp: sug.gstRateBp }), sourceId: sug.sourceIds[0] }]);
   }
 
   confirmRequirement(caseId: string, actor: Actor, requiredWithinDays: number | null): Promise<CaseState> {
@@ -674,6 +714,18 @@ export class ProcurementService {
 
 // ---------- pure helpers ----------
 
+/** True when the item's GST rate is known without asking the dealer (buyer-confirmed or verified HSN table). */
+function gstRateKnown(l: Requirement['lines'][number]): boolean {
+  try { lineGstRate(l, { lineId: l.lineId, unitPricePaise: 0, offeredSpecs: {}, statedGstRateBp: null }, ''); return true; } catch { return false; }
+}
+
+/** 18 (%) -> 1800 basis points; rejects rates that are not whole basis points. */
+function percentToBp(percent: number): number {
+  const bp = Math.round(percent * 100);
+  if (!(percent >= 0 && percent <= 100) || Math.abs(bp - percent * 100) > 1e-6) throw new AppError('VALIDATION', 'GST rate must be a percentage like 18 or 5', 'Enter the GST percent from the bill');
+  return bp;
+}
+
 function dedupeResults(results: SearchResult[]): SearchResult[] {
   const seen = new Set<string>();
   return results.filter((r) => (seen.has(r.url) ? false : (seen.add(r.url), true)));
@@ -690,11 +742,12 @@ export function linesForQuote(req: Requirement): LineForQuote[] {
 /** RFQ template parameters: {{1}} buyer, {{2}} items with specs and quantities, {{3}} delivery city. */
 export function rfqParams(state: CaseState, req: Requirement): string[] {
   const items = req.lines.map((l) => `${l.quantity} ${l.unit} ${l.itemName} (${l.specs.map((s) => `${s.label}: ${s.value}`).join(', ')})`).join('; ');
-  return [state.buyer.businessName, items.slice(0, 900), state.buyer.city];
+  const needsGst = req.lines.some((l) => !gstRateKnown(l));
+  return [state.buyer.businessName, items.slice(0, 900), state.buyer.city, needsGst ? 'ask-gst' : ''];
 }
 
 export function renderRfq(p: readonly string[]): string {
-  return `Namaste, this is FindMyDeal, an AI assistant requesting a quotation on behalf of ${p[0]}. Required: ${p[1]}. Delivery to ${p[2]}. Please reply with price per piece, whether GST is extra, transport charges, delivery days and payment terms.`;
+  return `Namaste, this is FindMyDeal, an AI assistant requesting a quotation on behalf of ${p[0]}. Required: ${p[1]}. Delivery to ${p[2]}. Please reply with price per piece, whether GST is extra${p[3] ? `, the HSN code and GST rate` : ''}, transport charges, delivery days and payment terms.`;
 }
 
 export function confirmationText(state: CaseState, req: Requirement, q: Quote, code: string): string {

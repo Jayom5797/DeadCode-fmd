@@ -1,6 +1,6 @@
 import { ConverseCommand } from '@aws-sdk/client-bedrock-runtime';
 import { z } from 'zod';
-import { countsFor, groundResearch, numbersNotInFacts, verifyDocument, verifyQuote } from '../src/interpretation/extractors';
+import { countsFor, groundHsn, groundResearch, numbersNotInFacts, verifyDocument, verifyQuote } from '../src/interpretation/extractors';
 import { isGrounded, numberAppearsIn, numbersIn } from '../src/interpretation/grounding';
 import { BedrockStructuredLlm } from '../src/interpretation/llm';
 
@@ -65,8 +65,8 @@ describe('quote verification', () => {
   const text = 'Hinge Rs 48. GST extra. Delivery 5 days. 50% advance. UPI shop@okaxis';
   const base = {
     isQuote: true,
-    lines: [{ lineId: 'L1', unitPriceRupees: 48, priceQuote: 'Hinge Rs 48', offeredSpecs: [] }],
-    priceBasis: { value: 'exclusiveOfGst' as const, quote: 'GST extra' },
+    lines: [{ lineId: 'L1', unitPriceRupees: 48, priceQuote: 'Hinge Rs 48', offeredSpecs: [], gstRatePercent: null as { value: number; quote: string } | null }],
+    priceBasis: { value: 'exclusiveOfGst' as const, quote: 'GST extra' } as { value: 'exclusiveOfGst'; quote: string } | null,
     freight: null,
     deliveryDays: { value: 5, quote: 'Delivery 5 days' },
     payment: { advancePercent: 50, balanceDue: 'onDelivery' as const, netDays: null, quote: '50% advance' },
@@ -75,6 +75,12 @@ describe('quote verification', () => {
   };
   const v = verifyQuote(text, ['L1']);
   test('accepts a grounded quote', () => expect(v(base)).toEqual([]));
+  test('dealer GST rate must appear in its quote', () => {
+    const t2 = 'Hinge Rs 48. GST 18%. Delivery 5 days. 50% advance. UPI shop@okaxis';
+    const v2 = verifyQuote(t2, ['L1']);
+    expect(v2({ ...base, priceBasis: null, lines: [{ ...base.lines[0], gstRatePercent: { value: 18, quote: 'GST 18%' } }] })).toEqual([]);
+    expect(v2({ ...base, priceBasis: null, lines: [{ ...base.lines[0], gstRatePercent: { value: 12, quote: 'GST 18%' } }] })).toEqual(['lines.0.gstRatePercent.value value 12 does not appear in its quote']);
+  });
   test('rejects numbers not in their quote, unknown lines and invented text', () => {
     expect(v({ ...base, lines: [{ ...base.lines[0], unitPriceRupees: 45 }] })).toEqual(['lines.0.unitPriceRupees value 45 does not appear in its quote']);
     expect(v({ ...base, lines: [{ ...base.lines[0], lineId: 'L9' }] })).toEqual(['lines.0.lineId L9 is unknown']);
@@ -125,5 +131,20 @@ describe('BedrockStructuredLlm', () => {
   test('service errors become EXTERNAL_API', async () => {
     const llm = new BedrockStructuredLlm({ send: jest.fn().mockRejectedValue(new Error('AccessDenied')) } as never, 'a', 'v');
     await expect(llm.extract({ purpose: 'p', schema, toolName: 'emit', toolDescription: 'd', system: 's', content: [], maxTokens: 50 })).rejects.toMatchObject({ code: 'EXTERNAL_API' });
+  });
+});
+
+describe('HSN grounding', () => {
+  const results = [{ url: 'https://gst.example/hsn', title: 'Hinges HSN', content: 'Hinges of base metal: HSN 8302 10 00, GST rate 18%.' }];
+  test('keeps a code written with spaces and a rate stated in the evidence', () => {
+    const g = groundHsn({ hsn: { code: '830210', sourceUrl: results[0].url, evidence: 'HSN 8302 10 00' }, gstRatePercent: { value: 18, sourceUrl: results[0].url, evidence: 'GST rate 18%' } }, results);
+    expect(g.hsn?.code).toBe('830210');
+    expect(g.gstRatePercent?.value).toBe(18);
+  });
+  test('drops invented codes, unsupported rates, and a rate without a code', () => {
+    expect(groundHsn({ hsn: { code: '7318', sourceUrl: results[0].url, evidence: 'HSN 8302 10 00' }, gstRatePercent: null }, results).hsn).toBeNull();
+    expect(groundHsn({ hsn: { code: '8302', sourceUrl: results[0].url, evidence: 'HSN 8302 10 00' }, gstRatePercent: { value: 12, sourceUrl: results[0].url, evidence: 'GST rate 18%' } }, results).gstRatePercent).toBeNull();
+    expect(groundHsn({ hsn: null, gstRatePercent: { value: 18, sourceUrl: results[0].url, evidence: 'GST rate 18%' } }, results)).toEqual({ hsn: null, gstRatePercent: null });
+    expect(groundHsn({ hsn: { code: '8302', sourceUrl: 'https://other.example', evidence: 'HSN 8302' }, gstRatePercent: null }, results).hsn).toBeNull();
   });
 });

@@ -1,4 +1,4 @@
-import { Claim, Quote, Requirement, rupeesToPaise } from '@findmydeal/core';
+import { Claim, lineGstRate, Quote, Requirement, rupeesToPaise } from '@findmydeal/core';
 import { QuoteExtraction } from '../interpretation/extractors';
 import { CaseDealer, DEALER_CLAIM_PREFIX } from '../session/caseState';
 
@@ -28,9 +28,14 @@ export function assembleQuote(x: QuoteExtraction, ctx: AssemblyContext): Assembl
       lineId: rl.lineId,
       unitPricePaise: xl && xl.unitPriceRupees !== null ? rupeesToPaise(xl.unitPriceRupees) : null,
       offeredSpecs: Object.fromEntries(rl.specs.map((s) => [s.key, xl?.offeredSpecs.find((o) => o.key === s.key)?.value ?? null])),
+      statedGstRateBp: xl?.gstRatePercent ? Math.round(xl.gstRatePercent.value * 100) : null,
     };
   });
   if (!x.priceBasis) missing.push('whether GST is included or extra');
+  for (const l of lines) {
+    const rl = ctx.requirement.lines.find((r) => r.lineId === l.lineId)!;
+    try { lineGstRate(rl, { lineId: l.lineId, unitPricePaise: 0, offeredSpecs: {}, statedGstRateBp: l.statedGstRateBp }, ctx.quoteId); } catch { missing.push(`HSN code and GST rate for ${rl.itemName}`); }
+  }
   if (!x.deliveryDays) missing.push('delivery time in days');
   if (!x.payment) missing.push('payment terms');
   if (!x.freight) missing.push('transport / freight charges');

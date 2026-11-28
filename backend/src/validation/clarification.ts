@@ -9,7 +9,7 @@ export type NextStep =
   | { readonly kind: 'ask'; readonly lineId: string; readonly key: string; readonly label: string; readonly whyItMatters: string | null; readonly options: readonly string[] }
   | { readonly kind: 'quantity'; readonly lineId: string; readonly itemName: string; readonly usageUnits: number | null; readonly usageText: string | null }
   | { readonly kind: 'unit'; readonly lineId: string; readonly itemName: string }
-  | { readonly kind: 'hsn'; readonly lineId: string; readonly itemName: string }
+  | { readonly kind: 'hsn'; readonly lineId: string; readonly itemName: string; readonly suggestion: { readonly code: string | null; readonly gstRateBp: number | null; readonly sourceIds: readonly string[] } | null }
   | { readonly kind: 'ready' }
   | { readonly kind: 'none' };
 
@@ -42,7 +42,8 @@ export function nextStep(s: CaseState): NextStep {
     const l = s.lines[lineId];
     if (l.quantity === null) return { kind: 'quantity', lineId, itemName: l.item.itemName, usageUnits: l.item.usage?.unitsCount ?? null, usageText: l.item.usage?.text ?? null };
     if (l.unit === null) return { kind: 'unit', lineId, itemName: l.item.itemName };
-    if (l.hsnCode === null) return { kind: 'hsn', lineId, itemName: l.item.itemName };
+    // HSN is optional: the buyer can enter it, look it up online, or skip so dealers state HSN and GST rate.
+    if (l.hsnCode === null && !l.hsnSkipped) return { kind: 'hsn', lineId, itemName: l.item.itemName, suggestion: l.hsnSuggestion };
   }
   return { kind: 'ready' };
 }

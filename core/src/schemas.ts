@@ -4,6 +4,8 @@ import { z } from 'zod';
 export const StateCode = z.string().regex(/^\d{2}$/, 'GST state code must be 2 digits');
 export const Id = z.string().min(1).max(128);
 export const PaiseAmount = z.number().int().nonnegative();
+/** GST rate in basis points (1800 = 18%). */
+export const BasisPointsRate = z.number().int().min(0).max(10_000);
 export const Sha256Hex = z.string().regex(/^[0-9a-f]{64}$/);
 
 // ---------- Requirement ----------
@@ -32,8 +34,10 @@ export const Unit = z.enum(['pcs', 'set', 'kg', 'm', 'box']);
 export const RequirementLine = z.object({
   lineId: Id,
   itemName: z.string().min(1),
-  /** HSN code decides the GST rate; 4 to 8 digits. */
-  hsnCode: z.string().regex(/^\d{4,8}$/),
+  /** HSN code (4 to 8 digits); null when the buyer does not know it and dealers are asked instead. */
+  hsnCode: z.string().regex(/^\d{4,8}$/).nullable(),
+  /** GST rate the buyer confirmed for this item (from their bill or a cited web source); null = not known yet. */
+  gstRateBp: BasisPointsRate.nullable().default(null),
   quantity: z.number().int().positive(),
   unit: Unit,
   specs: z.array(SpecAttribute).min(1),
@@ -92,6 +96,8 @@ export const QuoteLine = z.object({
   unitPricePaise: PaiseAmount,
   /** Spec values the dealer stated, keyed by SpecAttribute.key; null = asked but not stated. */
   offeredSpecs: z.record(z.string(), z.string().min(1).nullable()),
+  /** GST rate the dealer stated in writing or on a call; used when the buyer has no rate for the item. */
+  statedGstRateBp: BasisPointsRate.nullable().default(null),
 });
 
 export const Quote = z.object({

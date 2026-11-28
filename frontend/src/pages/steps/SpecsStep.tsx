@@ -90,6 +90,7 @@ function NextCard({ next, caseId, reload, view }: { next: NextStep; caseId: stri
   const [perUnit, setPerUnit] = useState(true);
   const [unit, setUnit] = useState<(typeof UNITS)[number]>('pcs');
   const [days, setDays] = useState('');
+  const [gst, setGst] = useState('');
   useEffect(() => { setValue(''); }, [JSON.stringify(next)]);
   const act = useAction(async (fn: () => Promise<unknown>) => { await fn(); await reload(); });
   const answer = (lineId: string, key: string, v: string): void => void act.run(() => api.post(`/cases/${caseId}/lines/${lineId}/answers`, { key, value: v }));
@@ -178,15 +179,35 @@ function NextCard({ next, caseId, reload, view }: { next: NextStep; caseId: stri
     case 'unit':
       body = <><h3>In what unit do you buy {next.itemName}?</h3><div className={s.chips}>{UNITS.map((u) => <button key={u} className={s.chip} onClick={() => void act.run(() => api.post(`/cases/${caseId}/lines/${next.lineId}/quantity`, { total: view.state.lines[next.lineId].quantity, unit: u }))}>{u}</button>)}</div></>;
       break;
-    case 'hsn':
+    case 'hsn': {
+      const sug = next.suggestion;
+      const hsnApi = (suffix: string, body: unknown = {}) => api.post(`/cases/${caseId}/lines/${next.lineId}/hsn${suffix}`, body);
       body = (
-        <form onSubmit={(e) => submit(e, () => void act.run(() => api.post(`/cases/${caseId}/lines/${next.lineId}/hsn`, { hsnCode: value.trim() })))}>
-          <h3>HSN code for {next.itemName}</h3>
-          <p className={s.muted}>GST depends on it. It is printed on any old bill for this item. Dealers can also tell you.</p>
-          <div className={s.actions}><input className={s.input} style={{ maxWidth: 160 }} pattern="\d{4,8}" required value={value} onChange={(e) => setValue(e.target.value)} /><button className={s.btn}>Save</button></div>
-        </form>
+        <>
+          <h3>HSN code for {next.itemName} (optional)</h3>
+          <p className={s.muted}>GST depends on it. If it is on an old bill, enter it. If not, I can look it up online, or you can skip and dealers will be asked for the HSN code and GST rate.</p>
+          {sug && sug.code && (
+            <div className={`${s.alert} ${s.alertInfo}`}>
+              Found online: <strong>HSN {sug.code}</strong>{sug.gstRateBp !== null && <> · GST <strong>{sug.gstRateBp / 100}%</strong></>}{' '}
+              {sug.sourceIds.map((id) => <EvidenceButton key={id} caseId={caseId} evidenceId={id} label="Source" />)}
+              <div className={s.small}>Check the source matches your item before using it.</div>
+              <div className={s.actions}><button className={s.btn} disabled={act.busy} onClick={() => void act.run(() => hsnApi('/accept'))}>Use this</button></div>
+            </div>
+          )}
+          {sug && !sug.code && <div className={`${s.alert} ${s.alertWarn}`}>No HSN code was stated clearly in the web sources. Enter it from a bill, or skip.</div>}
+          <form className={s.actions} onSubmit={(e) => submit(e, () => void act.run(() => hsnApi('', { hsnCode: value.trim(), ...(gst.trim() ? { gstRatePercent: Number(gst) } : {}) })))}>
+            <input className={s.input} style={{ maxWidth: 150 }} aria-label="HSN code" placeholder="HSN e.g. 8302" pattern="\d{4,8}" required value={value} onChange={(e) => setValue(e.target.value.replace(/\D/g, ''))} />
+            <input className={s.input} style={{ maxWidth: 120 }} aria-label="GST percent" placeholder="GST % (optional)" type="number" min={0} max={100} step={0.01} value={gst} onChange={(e) => setGst(e.target.value)} />
+            <button className={s.btn} disabled={act.busy}>Save</button>
+          </form>
+          <div className={s.actions}>
+            <button className={`${s.btn} ${s.sec}`} disabled={act.busy} onClick={() => void act.run(() => hsnApi('/find'))}>{act.busy ? 'Searching…' : 'Find it online'}</button>
+            <button className={`${s.btn} ${s.sec}`} disabled={act.busy} onClick={() => void act.run(() => hsnApi('/skip'))}>Skip, ask the dealers</button>
+          </div>
+        </>
       );
       break;
+    }
     case 'ready':
       body = (
         <form onSubmit={(e) => submit(e, () => void act.run(() => api.post(`/cases/${caseId}/requirement/confirm`, { requiredWithinDays: days ? Number(days) : null })))}>

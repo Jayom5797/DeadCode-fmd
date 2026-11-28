@@ -151,6 +151,38 @@ export function extractResearch(llm: StructuredLlm, itemName: string, usage: str
   });
 }
 
+// ---------- HSN and GST rate lookup ----------
+
+export const HsnExtraction = z.object({
+  hsn: z.object({ code: z.string().regex(/^\d{4,8}$/), sourceUrl: z.string(), evidence: z.string().min(1) }).nullable()
+    .describe('HSN code for this exact item, only if a source states it'),
+  gstRatePercent: z.object({ value: z.number().min(0).max(100), sourceUrl: z.string(), evidence: z.string().min(1) }).nullable()
+    .describe('GST rate in percent for that HSN, only if a source states it'),
+});
+export type HsnExtraction = z.infer<typeof HsnExtraction>;
+
+/** Keeps the code and rate only when each appears verbatim in its cited page's evidence. */
+export function groundHsn(x: HsnExtraction, results: readonly SearchResult[]): HsnExtraction {
+  const byUrl = new Map(results.map((r) => [r.url, r]));
+  const ok = (url: string, ev: string): boolean => { const src = byUrl.get(url); return !!src && isGrounded(ev, `${src.title} ${src.content}`); };
+  // HSN codes are often printed with spaces ("8302 10 00"); compare digits only.
+  const hsn = x.hsn && ok(x.hsn.sourceUrl, x.hsn.evidence) && x.hsn.evidence.replace(/[^\d]/g, ' ').replace(/(\d)\s(?=\d)/g, '$1').includes(x.hsn.code) ? x.hsn : null;
+  const gst = x.gstRatePercent && ok(x.gstRatePercent.sourceUrl, x.gstRatePercent.evidence) && numberAppearsIn(x.gstRatePercent.value, x.gstRatePercent.evidence) ? x.gstRatePercent : null;
+  return { hsn, gstRatePercent: hsn ? gst : null };
+}
+
+export function extractHsn(llm: StructuredLlm, itemName: string, specs: string, results: readonly SearchResult[]): Promise<ExtractResult<HsnExtraction>> {
+  const sources = results.map((r, i) => `[${i + 1}] ${r.url}\nTitle: ${r.title}\n${r.content}`).join('\n\n');
+  return llm.extract({
+    purpose: 'hsn lookup',
+    schema: HsnExtraction,
+    toolName: 'record_hsn',
+    toolDescription: 'Record the HSN code and GST rate stated by the sources',
+    system: `${COMMON_RULES}\nFind the Indian HSN code (4 to 8 digits) and GST rate for the item from the sources only. Copy the evidence verbatim from the cited source. Use null for anything the sources do not state for this item.`,
+    content: [{ text: `Item: ${itemName}\nSpecification: ${specs || 'not stated'}\n\nSources:\n${sources}` }],
+    maxTokens: 800,
+  });
+}
 // ---------- Bill / photo ----------
 
 export const DocumentExtraction = z.object({
@@ -206,6 +238,7 @@ export const QuoteExtraction = z.object({
     unitPriceRupees: z.number().positive().nullable(),
     priceQuote: Q.nullable(),
     offeredSpecs: z.array(z.object({ key: z.string(), value: z.string().min(1), quote: Q })),
+    gstRatePercent: z.object({ value: z.number().min(0).max(100), quote: Q }).nullable().default(null).describe('GST rate the dealer stated for this item, e.g. 18 for "18% GST"'),
   })),
   priceBasis: z.object({ value: z.enum(['exclusiveOfGst', 'inclusiveOfGst']), quote: Q }).nullable(),
   freight: z.object({ kind: z.enum(['included', 'charged']), amountRupees: z.number().nonnegative().nullable(), quote: Q }).nullable(),
@@ -234,6 +267,8 @@ export function verifyQuote(text: string, lineIds: readonly string[]) {
       g(l.priceQuote, `lines.${i}.price`);
       n(l.unitPriceRupees, l.priceQuote, `lines.${i}.unitPriceRupees`);
       l.offeredSpecs.forEach((s, j) => g(s.quote, `lines.${i}.offeredSpecs.${j}`));
+      g(l.gstRatePercent?.quote, `lines.${i}.gstRatePercent`);
+      n(l.gstRatePercent?.value, l.gstRatePercent?.quote, `lines.${i}.gstRatePercent.value`);
     });
     g(q.priceBasis?.quote, 'priceBasis');
     g(q.freight?.quote, 'freight');

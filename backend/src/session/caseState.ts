@@ -15,6 +15,11 @@ export interface LineState {
   readonly unit: UnitT | null;
   readonly hsnCode: string | null;
   readonly hsnSourceIds: readonly string[];
+  /** GST rate the buyer confirmed for the item, in basis points. */
+  readonly gstRateBp: number | null;
+  readonly hsnSkipped: boolean;
+  /** Latest web lookup; null = not looked up. code null = nothing found. */
+  readonly hsnSuggestion: { readonly code: string | null; readonly gstRateBp: number | null; readonly sourceIds: readonly string[] } | null;
   readonly checklist: readonly ChecklistSpec[];
   readonly researched: boolean;
   readonly observations: readonly Observation[];
@@ -151,8 +156,8 @@ function buildRequirement(s: CaseState, requiredWithinDays: number | null): Requ
     for (const sp of specs) if (sp.status !== 'confirmed') problems.push(`${l.item.itemName}: ${sp.label} is ${sp.status}`);
     if (l.quantity === null) problems.push(`${l.item.itemName}: quantity missing`);
     if (l.unit === null) problems.push(`${l.item.itemName}: unit missing`);
-    if (l.hsnCode === null) problems.push(`${l.item.itemName}: HSN code missing`);
-    return { lineId, itemName: l.item.itemName, hsnCode: l.hsnCode, quantity: l.quantity, unit: l.unit, specs };
+    if (l.hsnCode === null && !l.hsnSkipped) problems.push(`${l.item.itemName}: HSN code missing (enter it, find it online, or skip)`);
+    return { lineId, itemName: l.item.itemName, hsnCode: l.hsnCode, gstRateBp: l.gstRateBp, quantity: l.quantity, unit: l.unit, specs };
   });
   if (problems.length) throw bad('Requirement is not complete', { problems });
   return Requirement.parse({ requirementId: `${s.caseId}-req`, buyer: { businessName: s.buyer.businessName, stateCode: s.buyer.stateCode }, lines, requiredWithinDays });
@@ -236,6 +241,9 @@ export function applyEvent(prev: CaseState | null, caseId: string, at: string, a
           unit: item.quantity?.unit ?? null,
           hsnCode: null,
           hsnSourceIds: [],
+          gstRateBp: null,
+          hsnSkipped: false,
+          hsnSuggestion: null,
           checklist: [],
           researched: false,
           observations: [],
@@ -277,9 +285,22 @@ export function applyEvent(prev: CaseState | null, caseId: string, at: string, a
         unit: ev.unit ?? line.unit,
         hsnCode: ev.hsnCode ?? line.hsnCode,
         hsnSourceIds: ev.hsnCode ? [ev.sourceId] : line.hsnSourceIds,
+        gstRateBp: ev.gstRateBp ?? line.gstRateBp,
+        hsnSkipped: ev.hsnCode ? false : line.hsnSkipped,
       });
     }
 
+    case 'hsn.skipped':
+      requireBuyer(actor, s, 'skip the HSN code');
+      requireStatus(s, ['clarifying'], 'skip the HSN code');
+      requireLine(s, ev.lineId);
+      return withLine(s, ev.lineId, { hsnSkipped: true });
+
+    case 'hsn.suggested':
+      requireStatus(s, ['clarifying'], 'record an HSN suggestion');
+      requireLine(s, ev.lineId);
+      requireEvidence(s, ...ev.sourceIds);
+      return withLine(s, ev.lineId, { hsnSuggestion: { code: ev.code, gstRateBp: ev.gstRateBp, sourceIds: ev.sourceIds } });
     case 'spec.confirmed': {
       requireBuyer(actor, s, 'confirm a specification');
       requireStatus(s, ['clarifying'], 'confirm a specification');

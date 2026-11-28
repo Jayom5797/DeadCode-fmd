@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { Claim, Quote, Requirement, SpecAttribute } from '../src';
 
 const spec = (key: string, label: string, value: string): SpecAttribute => ({ key, label, value, status: 'confirmed', sourceIds: ['S1'] });
@@ -29,7 +30,7 @@ export const requirement: Requirement = Requirement.parse({
 
 const pay = { advancePercent: 50, balanceDue: 'beforeDispatch' } as const;
 
-export function quote(id: 'A' | 'B' | 'C', overrides: Partial<Quote> = {}): Quote {
+export function quote(id: 'A' | 'B' | 'C', overrides: Partial<z.input<typeof Quote>> = {}): Quote {
   const base = {
     A: {
       dealer: { dealerId: 'dA', name: 'Shree Ganesh Hardware Traders', city: 'Pune', stateCode: '27' },
