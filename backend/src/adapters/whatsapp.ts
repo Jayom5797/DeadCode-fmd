@@ -1,4 +1,5 @@
-import { SendWhatsAppMessageCommand, SocialMessagingClient } from '@aws-sdk/client-socialmessaging';
+import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { GetWhatsAppMessageMediaCommand, SendWhatsAppMessageCommand, SocialMessagingClient } from '@aws-sdk/client-socialmessaging';
 import { z } from 'zod';
 import { AppError, notConfigured } from '../errors';
 
@@ -50,6 +51,44 @@ export class EndUserMessagingWhatsApp implements Messenger {
       if (e instanceof AppError) throw e;
       throw new AppError('EXTERNAL_API', `WhatsApp send failed: ${(e as Error).message}`, 'Check the WhatsApp number setup and try again');
     }
+  }
+}
+
+// ---------- Inbound media ----------
+
+/** Largest dealer attachment read as a quotation (Bedrock document/image limits are higher; this bounds cost). */
+export const MAX_MEDIA_BYTES = 4 * 1024 * 1024;
+
+export interface MediaFetcher { fetch(mediaId: string): Promise<{ body: Uint8Array; mimeType: string }> }
+
+/**
+ * Downloads WhatsApp media from Meta into the uploads bucket, then reads it back.
+ * https://docs.aws.amazon.com/social-messaging/latest/APIReference/API_GetWhatsAppMessageMedia.html
+ */
+export class WhatsAppMediaFetcher implements MediaFetcher {
+  constructor(
+    private readonly client: SocialMessagingClient,
+    private readonly s3: S3Client,
+    private readonly bucket: string,
+    private readonly phoneNumberId: string | undefined,
+  ) {}
+
+  async fetch(mediaId: string): Promise<{ body: Uint8Array; mimeType: string }> {
+    if (!this.phoneNumberId) throw notConfigured('WhatsApp', 'WHATSAPP_PHONE_NUMBER_ID');
+    if (!/^[A-Za-z0-9]{1,100}$/.test(mediaId)) throw new AppError('VALIDATION', 'Invalid WhatsApp media id', 'Ignore this message');
+    const key = `whatsapp-media/${mediaId}`;
+    let mimeType: string;
+    try {
+      const r = await this.client.send(new GetWhatsAppMessageMediaCommand({ mediaId, originationPhoneNumberId: this.phoneNumberId, destinationS3File: { bucketName: this.bucket, key } }));
+      mimeType = r.mimeType ?? 'application/octet-stream';
+      if ((r.fileSize ?? 0) * 1024 > MAX_MEDIA_BYTES) throw new AppError('VALIDATION', 'Attachment is larger than 4 MB', 'Ask the dealer to send a smaller photo or a one-page PDF');
+    } catch (e) {
+      if (e instanceof AppError) throw e;
+      throw new AppError('EXTERNAL_API', `WhatsApp media download failed: ${(e as Error).message}`, 'Ask the dealer to resend, or forward it into the case');
+    }
+    const obj = await this.s3.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
+    if (!obj.Body) throw new AppError('EXTERNAL_API', 'Downloaded media is empty', 'Ask the dealer to resend');
+    return { body: await obj.Body.transformToByteArray(), mimeType: mimeType.split(';')[0] };
   }
 }
 

@@ -105,7 +105,7 @@ export class BackendFunction extends Construct {
     }));
     this.fn.addToRolePolicy(new PolicyStatement({
       effect: Effect.ALLOW,
-      actions: ['social-messaging:SendWhatsAppMessage'],
+      actions: ['social-messaging:SendWhatsAppMessage', 'social-messaging:GetWhatsAppMessageMedia'],
       resources: [`arn:aws:social-messaging:${region}:${account}:phone-number-id/*`],
     }));
   }

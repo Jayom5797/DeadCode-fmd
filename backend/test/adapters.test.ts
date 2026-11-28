@@ -7,7 +7,7 @@ import { SarvamSpeechToText } from '../src/adapters/speech';
 import { MemoryEvidenceStore } from '../src/adapters/storage';
 import { UnconfiguredTelephony } from '../src/adapters/telephony';
 import { TavilySearch } from '../src/adapters/webSearch';
-import { EndUserMessagingWhatsApp, parseInbound } from '../src/adapters/whatsapp';
+import { EndUserMessagingWhatsApp, parseInbound, WhatsAppMediaFetcher } from '../src/adapters/whatsapp';
 import { loadConfig } from '../src/config';
 
 const ok = (body: unknown, status = 200) => jest.fn().mockResolvedValue(new Response(JSON.stringify(body), { status }));
@@ -112,6 +112,22 @@ describe('WhatsApp', () => {
     expect(msgs[0].at).toBe('2025-01-08T23:30:42.000Z');
     expect(parseInbound(wrap({ changes: [{ value: { statuses: [{}] } }] }))).toEqual([]);
     expect(() => parseInbound('{"nope":1}')).toThrow();
+  });
+});
+
+describe('WhatsApp media', () => {
+  const s3ok = { send: jest.fn().mockResolvedValue({ Body: { transformToByteArray: async () => new Uint8Array([1, 2]) } }) };
+  test('downloads into the uploads bucket and reads it back', async () => {
+    const social = { send: jest.fn().mockResolvedValue({ mimeType: 'application/pdf; x=1', fileSize: 10 }) };
+    const f = new WhatsAppMediaFetcher(social as never, s3ok as never, 'uploads', 'phone-number-id-abc');
+    expect(await f.fetch('m123')).toEqual({ body: new Uint8Array([1, 2]), mimeType: 'application/pdf' });
+    expect(social.send.mock.calls[0][0].input).toEqual({ mediaId: 'm123', originationPhoneNumberId: 'phone-number-id-abc', destinationS3File: { bucketName: 'uploads', key: 'whatsapp-media/m123' } });
+  });
+  test('rejects oversize, bad ids, unconfigured and failed downloads', async () => {
+    await expect(new WhatsAppMediaFetcher({ send: jest.fn().mockResolvedValue({ fileSize: 5000 }) } as never, s3ok as never, 'u', 'p').fetch('m1')).rejects.toThrow(/larger than 4 MB/);
+    await expect(new WhatsAppMediaFetcher({ send: jest.fn() } as never, s3ok as never, 'u', 'p').fetch('../x')).rejects.toMatchObject({ code: 'VALIDATION' });
+    await expect(new WhatsAppMediaFetcher({ send: jest.fn() } as never, s3ok as never, 'u', undefined).fetch('m1')).rejects.toMatchObject({ code: 'NOT_CONFIGURED' });
+    await expect(new WhatsAppMediaFetcher({ send: jest.fn().mockRejectedValue(new Error('meta')) } as never, s3ok as never, 'u', 'p').fetch('m1')).rejects.toMatchObject({ code: 'EXTERNAL_API' });
   });
 });
 

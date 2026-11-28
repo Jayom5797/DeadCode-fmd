@@ -2,6 +2,7 @@ import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyStructured
 import { harness } from './helpers';
 import { createInboundHandler } from '../src/api/inbound';
 import { createRouter } from '../src/api/router';
+import { AppError } from '../src/errors';
 
 function event(method: string, path: string, body?: unknown, sub: string | null = 'u1'): APIGatewayProxyEventV2WithJWTAuthorizer {
   return {
@@ -62,9 +63,31 @@ describe('HTTP router', () => {
 describe('inbound WhatsApp handler', () => {
   test('ignores unknown numbers and status updates', async () => {
     const h = harness({});
-    const handler = createInboundHandler(h.svc);
+    const media = { fetch: jest.fn() };
+    const handler = createInboundHandler(h.svc, media);
     const msg = (entry: unknown) => ({ Records: [{ Sns: { Message: JSON.stringify({ whatsAppWebhookEntry: JSON.stringify(entry), messageId: 'm', message_timestamp: 't' }) } }] });
     await expect(handler(msg({ changes: [{ value: { messages: [{ from: '919999999999', id: 'w', timestamp: '1', type: 'text', text: { body: 'hi' } }] } }] }) as never)).resolves.toBeUndefined();
     await expect(handler(msg({ changes: [{ value: { statuses: [] } }] }) as never)).resolves.toBeUndefined();
+    expect(media.fetch).not.toHaveBeenCalled();
+  });
+
+  test('routes a dealer PDF quotation to its case; skips unsupported media; retries transient failures', async () => {
+    const h = harness({});
+    await h.repo.putIndex('dealerPhone', '+919800000002', 'case_1', 'dlr_1');
+    const ingest = jest.spyOn(h.svc, 'ingestDealerMessage').mockResolvedValue({} as never);
+    const media = { fetch: jest.fn().mockResolvedValue({ body: new Uint8Array([37, 80]), mimeType: 'application/pdf' }) };
+    const handler = createInboundHandler(h.svc, media);
+    const msg = (m: unknown) => ({ Records: [{ Sns: { Message: JSON.stringify({ whatsAppWebhookEntry: JSON.stringify({ changes: [{ value: { messages: [m] } }] }), messageId: 'm', message_timestamp: 't' }) } }] }) as never;
+    await handler(msg({ from: '919800000002', id: 'wamid.ABCDEFGH12', timestamp: '1', type: 'document', document: { id: 'd1', mime_type: 'application/pdf', filename: 'quote.pdf' } }));
+    expect(media.fetch).toHaveBeenCalledWith('d1');
+    expect(ingest).toHaveBeenCalledWith('case_1', { kind: 'system', component: 'whatsapp-inbound' }, 'dlr_1', null, { body: new Uint8Array([37, 80]), mimeType: 'application/pdf', filename: 'quote.pdf' });
+
+    await handler(msg({ from: '919800000002', id: 'w2', timestamp: '1', type: 'audio', document: { id: 'a1', mime_type: 'audio/ogg' } }));
+    expect(media.fetch).toHaveBeenCalledTimes(1);
+
+    ingest.mockRejectedValueOnce(new AppError('EXTERNAL_API', 'AI down', 'retry'));
+    await expect(handler(msg({ from: '919800000002', id: 'w3', timestamp: '1', type: 'text', text: { body: 'Rs 48' } }))).rejects.toThrow('AI down');
+    ingest.mockRejectedValueOnce(new AppError('VALIDATION', 'Empty', 'x'));
+    await expect(handler(msg({ from: '919800000002', id: 'w4', timestamp: '1', type: 'text', text: { body: 'hi' } }))).resolves.toBeUndefined();
   });
 });
