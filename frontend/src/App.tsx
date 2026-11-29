@@ -33,7 +33,7 @@ export function App() {
   if (agreement) {
     return (
       <div className={s.app}>
-        <header className={s.lightBar}><Brand onClick={() => navigate('/')} /></header>
+        <header className={s.lightBar}><Brand size="lg" onClick={() => navigate('/')} /></header>
         <main className={s.main} id="main"><AgreementPage token={agreement[1]} /></main>
       </div>
     );
@@ -85,7 +85,7 @@ function MobileMenu({ links, onSignOut, onClose }: { links: { label: string; on:
   return (
     <div className={s.menu} role="dialog" aria-modal="true" aria-label="Menu">
       <div className={s.menuTop}>
-        <Brand light onClick={() => { onClose(); navigate('/'); }} />
+        <Brand onDark onClick={() => { onClose(); navigate('/'); }} />
         <button className={s.iconBtn} aria-label="Close menu" autoFocus onClick={onClose}><IconClose /></button>
       </div>
       <ul className={s.menuList}>

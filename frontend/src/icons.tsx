@@ -9,5 +9,6 @@ export const IconClose = () => <svg {...base}><path d="M6 6l12 12M18 6 6 18" /><
 export const IconArrow = () => <svg {...base}><path d="M7 17 17 7M8 7h9v9" /></svg>;
 export const IconBack = () => <svg {...base}><path d="M15 18l-6-6 6-6" /></svg>;
 export const IconNext = () => <svg {...base}><path d="M9 18l6-6-6-6" /></svg>;
+export const IconRefresh = () => <svg {...base}><path d="M20 11a8 8 0 1 0-2.3 5.7" /><path d="M20 4v7h-7" /></svg>;
 export const IconPin = () => <svg {...base}><path d="M12 21s-6-5.3-6-11a6 6 0 0 1 12 0c0 5.7-6 11-6 11Z" /><circle cx="12" cy="10" r="2.2" /></svg>;
 export const IconShield = () => <svg {...base}><path d="M12 3l7 3v6c0 4.4-3 7.6-7 9-4-1.4-7-4.6-7-9V6l7-3Z" /><path d="M9 12l2 2 4-4" /></svg>;

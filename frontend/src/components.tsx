@@ -1,5 +1,7 @@
 import { Component, ReactNode, useState } from 'react';
 import { api, ApiError } from './api';
+import logoFull from './assets/brand/logo.png';
+import logoMark from './assets/brand/logo-mark.png';
 import s from './ui.module.css';
 
 export function ErrorBox({ error }: { error: unknown }) {
@@ -17,14 +19,17 @@ export function ErrorBox({ error }: { error: unknown }) {
   );
 }
 
-/** Logo mark plus name. `compact` hides the name (icon rail); `light` is for dark backgrounds. */
-export function Brand({ compact = false, light = false, onClick }: { compact?: boolean; light?: boolean; onClick?: () => void }) {
-  return (
-    <a className={s.brand} href="/" aria-label={compact ? 'FindMyDeal home' : undefined} onClick={(e) => { if (onClick) { e.preventDefault(); onClick(); } }}>
-      <span className={`${s.logo} ${light ? s.logoLight : ''}`} aria-hidden="true">F</span>
-      {!compact && <span><span className={s.brandName}>FindMyDeal</span><span className={s.brandSub}>Procurement agent for small businesses</span></span>}
-    </a>
-  );
+/**
+ * FindMyDeal logo. `compact` shows only the "fmd" mark (narrow icon rail); `onDark` puts it on a white tile so the
+ * navy lettering stays readable on blue or dark backgrounds; `size` picks the height. Without `onClick` it is not a link.
+ */
+export function Brand({ compact = false, onDark = false, size = 'md', onClick }: { compact?: boolean; onDark?: boolean; size?: 'sm' | 'md' | 'lg'; onClick?: () => void }) {
+  const img = compact
+    ? <img className={s.brandMark} src={logoMark} width={423} height={160} alt="FindMyDeal" />
+    : <img className={`${s.brandLogo} ${s[`brand_${size}`]}`} src={logoFull} width={438} height={240} alt="FindMyDeal" />;
+  const cls = `${s.brand} ${onDark ? s.brandOnDark : ''}`;
+  if (!onClick) return <span className={cls}>{img}</span>;
+  return <a className={cls} href="/" onClick={(e) => { e.preventDefault(); onClick(); }}>{img}</a>;
 }
 /** Decorative wave lines at the bottom of hero sections. */
 export function Waves() {

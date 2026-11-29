@@ -1,6 +1,6 @@
 import { FormEvent, useState } from 'react';
 import { confirmSignUp, signIn, signUp } from '../auth';
-import { ErrorBox, useAction } from '../components';
+import { Brand, ErrorBox, useAction } from '../components';
 import s from '../ui.module.css';
 
 export function SignInPage({ onSignedIn }: { onSignedIn: () => void }) {
@@ -25,7 +25,7 @@ export function SignInPage({ onSignedIn }: { onSignedIn: () => void }) {
     <div className={s.auth}>
       <div className={s.authFrame}>
         <div className={s.authArt}>
-          <div className={s.authLogo}><span className={`${s.logo} ${s.logoLight}`} aria-hidden="true">F</span>FindMyDeal</div>
+          <div className={s.authLogo}><Brand onDark size="lg" /></div>
           <h1 className={s.authTitle}>Buy in bulk without the phone calls</h1>
           <p className={s.authSub}>Tell FindMyDeal what you need. It confirms the specification, gets dealer quotes, compares real costs and prepares the agreement. You approve every step.</p>
           <ul className={s.authPoints}>
