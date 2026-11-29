@@ -13,12 +13,7 @@ export function CasesPage() {
   const [cases, setCases] = useState<{ caseId: string; openedAt: string }[] | null>(null);
   const load = useAction(async () => setCases(await api.get('/cases')));
   useEffect(() => { void load.run(); }, []);
-<<<<<<< HEAD
-
   const saved = JSON.parse(localStorage.getItem(PROFILE_KEY) ?? 'null') as { businessName: string; city: string; stateCode: string; address?: string } | null;
-=======
-  const saved = JSON.parse(localStorage.getItem(PROFILE_KEY) ?? 'null') as { businessName: string; city: string; stateCode: string } | null;
->>>>>>> d1bcb77d03e9142a21fa1232949559108fab9f38
   const [businessName, setBusinessName] = useState(saved?.businessName ?? '');
   const [city, setCity] = useState(saved?.city ?? '');
   const [stateCode, setStateCode] = useState(saved?.stateCode ?? '27');
@@ -26,8 +21,6 @@ export function CasesPage() {
   const [location, setLocation] = useState<{ lat: number; lng: number } | null>(null);
   const [locationLabel, setLocationLabel] = useState<string | null>(null);
   const [locError, setLocError] = useState<string | null>(null);
-<<<<<<< HEAD
-
   // Finds the typed area on OpenStreetMap; the result is shown so the buyer can check it is the right place.
   const find = useAction(async () => {
     setLocError(null);
@@ -37,8 +30,6 @@ export function CasesPage() {
   });
 
   // Device location: laptops often guess from the network and can be far off; the server checks it against the city and state.
-=======
->>>>>>> d1bcb77d03e9142a21fa1232949559108fab9f38
   const locate = (): void => {
     setLocError(null);
     if (!navigator.geolocation) { setLocError('This browser cannot share location.'); return; }
@@ -48,11 +39,7 @@ export function CasesPage() {
       { timeout: 10_000, enableHighAccuracy: true },
     );
   };
-<<<<<<< HEAD
   const clearLocation = (): void => { setLocation(null); setLocationLabel(null); };
-
-=======
->>>>>>> d1bcb77d03e9142a21fa1232949559108fab9f38
   const open = useAction(async () => {
     localStorage.setItem(PROFILE_KEY, JSON.stringify({ businessName, city, stateCode, address }));
     const c = await api.post<CaseState>('/cases', { businessName, city, stateCode, location, address: address.trim() || null, locationLabel });
@@ -77,13 +64,12 @@ export function CasesPage() {
               </select>
             </div>
           </div>
-<<<<<<< HEAD
           <div style={{ marginTop: 12 }}>
             <label className={s.label} htmlFor="addr">Shop or delivery area (optional, used for nearby dealers and transport)</label>
-            <div className={s.actions} style={{ marginTop: 0 }}>
+            <div className={s.promptRow} style={{ marginTop: 0 }}>
               <input id="addr" className={s.input} style={{ maxWidth: 380 }} maxLength={200} placeholder="e.g. Navghar, Vasai East" value={address} onChange={(e) => { setAddress(e.target.value); clearLocation(); }} />
-              <button type="button" className={`${s.btn} ${s.sec}`} disabled={find.busy || address.trim().length < 3 || !city.trim()} onClick={() => void find.run()}>{find.busy ? 'Finding…' : 'Find on map'}</button>
-              <button type="button" className={`${s.btn} ${s.sec}`} onClick={locate}>Use this device's location</button>
+              <button type="button" className={s.pill} disabled={find.busy || address.trim().length < 3 || !city.trim()} onClick={() => void find.run()}>{find.busy ? 'Finding…' : 'Find on map'}</button>
+              <button type="button" className={`${s.pill} ${location && !locationLabel ? s.pillOn : ''}`} onClick={locate}><IconPin />Use this device's location</button>
             </div>
             {location && (
               <p className={s.small}>
@@ -96,12 +82,7 @@ export function CasesPage() {
             {locError && <p className={`${s.small} ${s.muted}`}>{locError}</p>}
             <ErrorBox error={find.error} />
           </div>
-          <div className={s.actions}>
-=======
           <div className={s.promptRow}>
-            <button type="button" className={`${s.pill} ${location ? s.pillOn : ''}`} onClick={locate}><IconPin />{location ? `Location set (${location.lat}, ${location.lng})` : 'Use my shop location'}</button>
-            {locError && <span className={`${s.small} ${s.muted}`}>{locError}</span>}
->>>>>>> d1bcb77d03e9142a21fa1232949559108fab9f38
             <span className={s.spacer} />
             <button className={s.btn} disabled={open.busy}>{open.busy ? 'Starting…' : 'Start purchase'}</button>
           </div>

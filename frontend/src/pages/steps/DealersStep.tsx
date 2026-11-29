@@ -197,14 +197,9 @@ function MandateForm({ view, caseId, reload, goTo }: StepProps) {
     <section className={s.panel}>
       <h2>Your negotiation limits</h2>
       <p className={s.muted}>FindMyDeal counters at your target price and never agrees above your walk-away price. These are never shown to dealers.</p>
-<<<<<<< HEAD
       <p className={s.small}><strong>Target</strong> is the price you hope to pay. <strong>Walk-away</strong> is the most you would pay; above it, FindMyDeal stops negotiating. Both are needed for every item.</p>
       <form noValidate onSubmit={(e) => { e.preventDefault(); void save.run(); }}>
-        <div className={s.tblWrap}>
-=======
-      <form onSubmit={(e) => { e.preventDefault(); void save.run(); }}>
         <div className={`${s.tblWrap} ${s.cardsWrap}`}>
->>>>>>> d1bcb77d03e9142a21fa1232949559108fab9f38
           <table className={s.tbl}>
             <thead><tr><th>Item</th><th className={s.num}>Quantity</th><th>Target price per unit (₹)</th><th>Walk-away price per unit (₹)</th></tr></thead>
             <tbody>
