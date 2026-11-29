@@ -16,7 +16,7 @@
 | Speech-to-text | Sarvam Saaras v4 (codemix mode), browser speech fallback | Decided by `bench:voice` on real clips |
 | Spoken replies | Browser speech synthesis, opt-in | Text is always on screen |
 | Web research | Tavily search API | Specs kept only with verbatim evidence from a cited page |
-| Dealer discovery | Google Places adapter today (no key); Ola Maps planned | Plus buyer-added dealers |
+| Dealer discovery | OpenStreetMap: Overpass shop search, Nominatim geocoding and state lookup, OSRM road distance (free, no key) | Plus buyer-added dealers; buyer types phone numbers the map lacks |
 | Calls | `Telephony` port | OmniDimension planned (PENDING #8) |
 | Payment | UPI intent link to the dealer's own UPI ID | Opens in Paytm or any UPI app. FindMyDeal never holds money |
 | Validation | Zod at every boundary | Shared types `core` → `backend` → `frontend` |
@@ -42,7 +42,7 @@ prototype/  static clickable prototype (reference only)
 | 3 | Interpretation | `backend/src/interpretation` (LLM extraction into Zod schemas; every quote and number grounded in the source text) |
 | 4 | Validation | `backend/src/validation` (next question, discrepancies, quote assembly, call claims) |
 | 5 | Domain logic | `core/src` and `backend/src/planning` (pure: GST, landed cost, scoring, negotiation policy, OTP, UPI link, agreement text) |
-| 6 | Adapters | `backend/src/adapters` (Bedrock, DynamoDB, S3, WhatsApp, Sarvam, Tavily, Google Maps, telephony) |
+| 6 | Adapters | `backend/src/adapters` (Bedrock, DynamoDB, S3, WhatsApp, Sarvam, Tavily, OpenStreetMap, telephony) |
 | 7 | Explanation / audit | ledger, evidence store, agreement, recommendation reasons |
 
 ## How hallucination is prevented

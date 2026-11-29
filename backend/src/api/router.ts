@@ -93,8 +93,8 @@ export function createRouter(svc: ProcurementService, cases: CaseService, intern
 
   // Phase 2
   add('POST', '/cases/{caseId}/dealers/search', ({ actor, params, body }) => {
-    const b = parse(z.object({ radiusKm: z.number().positive().max(50), query: z.string().max(200).optional() }), body);
-    return svc.searchDealers(params.caseId, actor, b.radiusKm, b.query);
+    const b = parse(z.object({ radiusKm: z.number().positive().max(50) }), body);
+    return svc.searchDealers(params.caseId, actor, b.radiusKm);
   });
   add('POST', '/cases/{caseId}/dealers', ({ actor, params, body }) => svc.addDealer(params.caseId, actor, parse(z.object({
     name: z.string().min(1).max(120),
@@ -103,7 +103,7 @@ export function createRouter(svc: ProcurementService, cases: CaseService, intern
     stateName: z.string().nullable().optional(),
     phoneE164: z.string().regex(/^\+[1-9]\d{7,14}$/).nullable(),
     address: z.string().max(300).nullable(),
-    source: z.enum(['googlePlaces', 'buyer']),
+    source: z.enum(['openStreetMap', 'buyer']),
     sourceRef: z.string().max(300).nullable(),
     location: z.object({ lat: z.number(), lng: z.number() }).nullable(),
   }), body)));

@@ -117,7 +117,7 @@ describe('end-to-end procurement (100 safety doors)', () => {
   test('voice request to dealer-accepted agreement and UPI advance link', async () => {
     const h = harness(scripted(), {
       search: new FakeSearch({ hinge: [HINGE_GUIDE, HSN_PAGE], handle: [HANDLE_GUIDE] }),
-      maps: new FakeMaps([{ placeId: 'p1', name: 'Shree Ganesh Hardware Traders', address: 'Bhosari MIDC, Pune', phoneE164: '+919800000001', city: 'Pune', stateName: 'Maharashtra', location: { lat: 18.63, lng: 73.85 }, mapsUri: null }]),
+      maps: new FakeMaps([{ placeId: 'node/1', name: 'Shree Ganesh Hardware Traders', address: 'Bhosari MIDC, Pune', phoneE164: '+919800000001', city: 'Pune', stateName: null, location: { lat: 18.63, lng: 73.85 }, mapsUri: 'https://www.openstreetmap.org/node/1', kind: 'hardware', distanceKm: 3.2 }]),
     });
     const { svc } = h;
 
@@ -161,8 +161,10 @@ describe('end-to-end procurement (100 safety doors)', () => {
     expect(s.requirement!.lines[0].specs.every((x) => x.status === 'confirmed')).toBe(true);
 
     // Phase 2: dealers
-    const found = await svc.searchDealers(id, buyer, 25);
-    s = await svc.addDealer(id, buyer, { ...found[0], city: found[0].city ?? 'Pune', stateCode: null, stateName: found[0].stateName, source: 'googlePlaces', sourceRef: found[0].placeId });
+    const { center, places: found } = await svc.searchDealers(id, buyer, 25);
+    expect(center.label).toMatch(/Your shop location/);
+    s = await svc.addDealer(id, buyer, { ...found[0], city: found[0].city ?? 'Pune', stateCode: null, stateName: found[0].stateName, source: 'openStreetMap', sourceRef: found[0].placeId });
+    expect((await svc.searchDealers(id, buyer, 25)).places).toEqual([]);
     const dA = Object.keys(s.dealers)[0];
     expect(s.dealers[dA].stateCode).toBe('27');
     s = await svc.addDealer(id, buyer, { name: 'Naroda Metal Fittings', city: 'Ahmedabad', stateCode: '24', phoneE164: '+919800000002', address: null, source: 'buyer', sourceRef: null, location: { lat: 23.07, lng: 72.66 } });

@@ -49,6 +49,9 @@ export class FakeMaps implements Maps {
   constructor(public places: PlaceCandidate[] = [], public distance = 150_000) {}
   async searchDealers(): Promise<PlaceCandidate[]> { return this.places; }
   async roadDistanceMeters(): Promise<number> { return this.distance; }
+  async geocode(q: string): Promise<{ lat: number; lng: number; label: string } | null> { return /atlantis/i.test(q) ? null : { lat: 19.34, lng: 72.8, label: q }; }
+  async stateAt(): Promise<string | null> { return this.state; }
+  state: string | null = 'Maharashtra';
 }
 
 export const noSpeech: SpeechToText = {

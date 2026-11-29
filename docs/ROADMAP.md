@@ -33,8 +33,8 @@ The buyer approves: the confirmed spec, the negotiation mandate (target and walk
 - **Exit:** "I need hinges for 100 safety doors" ends as a fully confirmed, sourced spec.
 
 ### Phase 2: Dealer discovery
-- Google Places text search near the buyer; buyer's own dealer list; dedupe; dealer records with source.
-- **Exit:** a real list of nearby dealers with phone numbers and the source of each.
+- OpenStreetMap shop search near the buyer (free, no key); buyer's own dealer list; dedupe; dealer records with source.
+- **Exit:** a real list of nearby dealers with the source of each; phone numbers where the map lists them, otherwise typed by the buyer.
 
 ### Phase 3: Written outreach
 - WhatsApp RFQ (AWS End User Messaging Social), inbound replies, quote extraction from text, PDF and photos.
@@ -47,7 +47,7 @@ The buyer approves: the confirmed spec, the negotiation mandate (target and walk
 - **Exit:** an AI call to a test dealer produces a quote that the dealer confirms in writing.
 
 ### Phase 5: Decide and close
-- Comparison with freight estimates (Google Routes distance Ã— named rate, labelled estimate).
+- Comparison with freight estimates (OSRM road distance Ã— named rate, labelled estimate).
 - Agreement generation; WhatsApp link; dealer OTP acceptance; buyer approval; optional Paytm advance link.
 - **Exit:** a deal goes from recommendation to dealer-accepted agreement with a verifiable ledger.
 
@@ -60,7 +60,7 @@ The buyer approves: the confirmed spec, the negotiation mandate (target and walk
 |---|---|---|---|
 | 0 Core | Done | Deployed to ap-south-1 | Final destroy run (#17) |
 | 1 Requirement intelligence | Done | Bedrock extraction run live on the Hinglish request | Tavily key (#1), Sarvam key (#2), voice benchmark (#15) |
-| 2 Dealer discovery | Done | Unit-tested against API contracts | Google Maps key (#3) |
+| 2 Dealer discovery | Done | Live OpenStreetMap search (Vasai, 25 km: 28 shops) | None |
 | 3 Written outreach | Done (text, photo, PDF replies; CONFIRM loop) | Unit-tested | WhatsApp number and template (#4, #5) |
 | 4 Calling agent | Call brief, AI disclosure, mandate, transcript→quote→written confirmation | Unit-tested | Telephony provider, legal view (#8, #9, #11) |
 | 5 Decide and close | Done (comparison, commitment check, agreement + OTP, UPI advance) | Unit-tested end to end | Legal review of agreement (#10) |

@@ -53,7 +53,7 @@ export const BuyerProfile = z.object({
 export const CaseDealer = CoreDealer.extend({
   phoneE164: z.string().regex(/^\+[1-9]\d{7,14}$/).nullable(),
   address: z.string().nullable(),
-  source: z.enum(['googlePlaces', 'buyer']),
+  source: z.enum(['openStreetMap', 'googlePlaces', 'buyer']),
   sourceRef: z.string().nullable(),
   location: z.object({ lat: z.number(), lng: z.number() }).nullable(),
 });

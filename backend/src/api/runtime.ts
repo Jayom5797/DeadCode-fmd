@@ -6,7 +6,7 @@ import { SSMClient } from '@aws-sdk/client-ssm';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { CallsWiring } from './router';
 import { CallingProvider, OmniDimensionProvider, TwilioProvider } from '../adapters/calling';
-import { GoogleMaps } from '../adapters/maps';
+import { OpenStreetMap } from '../adapters/maps';
 import { SecretReader } from '../adapters/secrets';
 import { SarvamSpeechToText } from '../adapters/speech';
 import { DynamoCaseRepository, S3EvidenceStore } from '../adapters/storage';
@@ -19,6 +19,9 @@ import { AppError, notConfigured } from '../errors';
 import { BedrockStructuredLlm } from '../interpretation/llm';
 import { CaseService } from '../session/caseService';
 import { randomIds, systemClock } from '../session/ports';
+
+/** Identifies FindMyDeal to OpenStreetMap's public services, as their usage policies require. */
+export const OSM_USER_AGENT = 'FindMyDeal/0.1 (procurement assistant for Indian small businesses)';
 
 /** Wires real adapters from validated configuration. Created once per Lambda container. */
 export function buildRuntime(env: NodeJS.ProcessEnv = process.env) {
@@ -45,7 +48,8 @@ export function buildRuntime(env: NodeJS.ProcessEnv = process.env) {
   const svc = new ProcurementService(cases, repo, {
     llm: new BedrockStructuredLlm(new BedrockRuntimeClient({ region }), cfg.BEDROCK_MODEL_ID, cfg.BEDROCK_VISION_MODEL_ID),
     search: new TavilySearch(() => secrets.get('Web search (Tavily)', 'SSM_TAVILY_KEY', cfg.SSM_TAVILY_KEY)),
-    maps: new GoogleMaps(() => secrets.get('Google Maps', 'SSM_GOOGLE_MAPS_KEY', cfg.SSM_GOOGLE_MAPS_KEY)),
+    // OpenStreetMap services (no key). Nominatim requires an identifying User-Agent.
+    maps: new OpenStreetMap(OSM_USER_AGENT),
     speech: new SarvamSpeechToText(() => secrets.get('Speech-to-text (Sarvam)', 'SSM_SARVAM_KEY', cfg.SSM_SARVAM_KEY)),
     messenger: cfg.GATEWAY_SECRET_ARN ? new GatewayMessenger({ baseUrl: appBaseUrl, secret: readGatewaySecret }) : new UnconfiguredMessenger(),
   }, { llmTokenBudgetPerCase: cfg.LLM_TOKEN_BUDGET_PER_CASE, appBaseUrl });

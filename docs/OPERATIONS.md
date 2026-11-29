@@ -22,8 +22,9 @@ Keys are SSM SecureString parameters under `/findmydeal/dev/`. The Lambdas read 
 ```bash
 aws ssm put-parameter --region ap-south-1 --type SecureString --name /findmydeal/dev/tavily-api-key      --value '<key>'
 aws ssm put-parameter --region ap-south-1 --type SecureString --name /findmydeal/dev/sarvam-api-key      --value '<key>'
-aws ssm put-parameter --region ap-south-1 --type SecureString --name /findmydeal/dev/google-maps-api-key --value '<key>'
 ```
+
+Dealer search and road distance use public OpenStreetMap services (Overpass, Nominatim, OSRM) and need no key.
 
 WhatsApp settings (phone-number-id, Meta API version, template) are typed config in `infra/src/config.ts` → `DEV.whatsapp`; redeploy after changing them. See `PENDING.md` for what each one unlocks.
 

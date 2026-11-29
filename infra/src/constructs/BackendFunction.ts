@@ -66,7 +66,6 @@ export class BackendFunction extends Construct {
         BEDROCK_VISION_MODEL_ID: t.bedrockVisionModelId,
         LLM_TOKEN_BUDGET_PER_CASE: String(t.llmTokenBudgetPerCase),
         SSM_TAVILY_KEY: ssmPath(t, 'tavily-api-key'),
-        SSM_GOOGLE_MAPS_KEY: ssmPath(t, 'google-maps-api-key'),
         SSM_SARVAM_KEY: ssmPath(t, 'sarvam-api-key'),
         // Calling agent (docs/CALLING_SETUP.md): accounts list and keys live in SSM, so accounts are added without a deploy.
         CALLING_PROVIDER: t.callingProvider,

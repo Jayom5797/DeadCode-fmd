@@ -38,7 +38,6 @@ const Env = z.object({
   /** Per-case cap on LLM tokens (input + output). */
   LLM_TOKEN_BUDGET_PER_CASE: z.coerce.number().int().positive(),
   SSM_TAVILY_KEY: z.string().optional(),
-  SSM_GOOGLE_MAPS_KEY: z.string().optional(),
   SSM_SARVAM_KEY: z.string().optional(),
   /** Calling provider for AI quote calls (docs/CALLING_SETUP.md). */
   CALLING_PROVIDER: z.enum(['omnidimension', 'twilio']).default('omnidimension'),

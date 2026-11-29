@@ -273,14 +273,20 @@ export class ProcurementService {
 
   // ---------- Phase 2: dealer discovery ----------
 
-  async searchDealers(caseId: string, actor: Actor, radiusKm: number, query?: string): Promise<PlaceCandidate[]> {
+  /**
+   * Shops near the buyer from OpenStreetMap (free, no key). Uses the shared shop location, or the
+   * buyer's city when no location was shared. Map data has few phone numbers; the buyer adds them.
+   */
+  async searchDealers(caseId: string, actor: Actor, radiusKm: number): Promise<{ center: { lat: number; lng: number; label: string }; places: PlaceCandidate[] }> {
     const state = await this.cases.get(caseId, actor);
-    const req = this.requireRequirement(state);
-    if (!state.buyer.location) throw new AppError('VALIDATION', 'Your shop location is not set', 'Add your location to search nearby dealers, or add dealers yourself');
-    const q = query?.trim() || `${req.lines.map((l) => l.itemName).join(' ')} hardware wholesale dealer ${state.buyer.city}`;
-    const found = await this.x.maps.searchDealers(q, state.buyer.location, radiusKm * 1000);
-    const known = new Set(Object.values(state.dealers).map((d) => d.phoneE164).filter(Boolean));
-    return found.filter((p) => !p.phoneE164 || !known.has(p.phoneE164));
+    this.requireRequirement(state);
+    const center = state.buyer.location
+      ? { ...state.buyer.location, label: `Your shop location (${state.buyer.city})` }
+      : await this.x.maps.geocode(`${state.buyer.city}, India`);
+    if (!center) throw new AppError('VALIDATION', `Could not find "${state.buyer.city}" on the map`, 'Share your shop location, or add dealers you know yourself');
+    const found = await this.x.maps.searchDealers(center, radiusKm * 1000);
+    const known = new Set(Object.values(state.dealers).flatMap((d) => [d.phoneE164, d.sourceRef]).filter(Boolean));
+    return { center, places: found.filter((p) => !known.has(p.placeId) && (!p.phoneE164 || !known.has(p.phoneE164))) };
   }
 
   async addDealer(caseId: string, actor: Actor, input: {
@@ -290,18 +296,19 @@ export class ProcurementService {
     stateName?: string | null;
     phoneE164: string | null;
     address: string | null;
-    source: 'googlePlaces' | 'buyer';
+    source: 'openStreetMap' | 'googlePlaces' | 'buyer';
     sourceRef: string | null;
     location: { lat: number; lng: number } | null;
   }): Promise<CaseState> {
-    const stateCode = input.stateCode ?? stateCodeFor(input.stateName ?? null);
+    let stateCode = input.stateCode ?? stateCodeFor(input.stateName ?? null);
+    // Map entries rarely carry the state: read it from the map at the shop's position.
+    if (!stateCode && input.location) stateCode = stateCodeFor(await this.x.maps.stateAt(input.location).catch(() => null));
     if (!stateCode) throw new AppError('VALIDATION', `State of ${input.name} is unknown`, 'Choose the dealer\'s state; GST depends on it');
     const dealer: CaseDealer = { dealerId: this.cases.newId('dlr'), name: input.name, city: input.city, stateCode, phoneE164: input.phoneE164, address: input.address, source: input.source, sourceRef: input.sourceRef, location: input.location };
     const next = await this.cases.dispatch(caseId, actor, [{ type: 'dealer.added', dealer }]);
     if (dealer.phoneE164) await this.repo.putIndex('dealerPhone', dealer.phoneE164, caseId, dealer.dealerId);
     return next;
   }
-
   removeDealer(caseId: string, actor: Actor, dealerId: string): Promise<CaseState> {
     return this.cases.dispatch(caseId, actor, [{ type: 'dealer.removed', dealerId }]);
   }

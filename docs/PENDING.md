@@ -8,7 +8,7 @@ Everything below is built and waiting on an account, key, approval or decision o
 |---|---|---|
 | 1 | Tavily API key | **Done.** In SSM `/findmydeal/dev/tavily-api-key`; live research verified. Rotate after the demo (it was shared in chat) |
 | 2 | Sarvam API key | **Done.** In SSM `/findmydeal/dev/sarvam-api-key`; key accepted live. Rotate after the demo |
-| 3 | Dealer search and freight distance | Planned: **Ola Maps** (free monthly quota per Ola's site) replacing Google Maps. Needs a key from developer.olamaps.io in SSM `/findmydeal/dev/ola-maps-api-key`. UNVERIFIED: whether Ola place results include phone numbers |
+| 3 | Dealer search and freight distance | **Done, free, no key.** OpenStreetMap: Overpass (shops), Nominatim (geocoding, state), OSRM (road distance). Most shops on the map have no phone listed (Vasai test: 1 of 28), so the buyer types the number or adds dealers they know. Public servers have fair-use limits (Nominatim 1 request/s); for heavy use, self-host or move to a paid provider |
 | 4 | WhatsApp | **Done (unofficial).** Each buyer links their own number in the app (WhatsApp page: QR or 8-character pairing code). Gateway on EC2 behind `/wa/*`. Demo risk accepted by the owner: WhatsApp may restrict numbers using unofficial clients |
 | 5 | (removed) Meta template | Not needed with the Baileys gateway |
 | 6 | Anthropic use-case form in the Bedrock console | Optional. Today: Amazon Nova Pro (APAC profile), verified working |

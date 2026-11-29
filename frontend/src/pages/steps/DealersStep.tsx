@@ -6,14 +6,29 @@ import type { PlaceCandidate } from '../../types';
 import s from '../../ui.module.css';
 import type { StepProps } from '../Workspace';
 
+interface DealerSearchResult {
+  readonly center: { readonly lat: number; readonly lng: number; readonly label: string };
+  readonly places: PlaceCandidate[];
+}
+
+const SOURCE_LABEL: Record<string, string> = { openStreetMap: 'OpenStreetMap', googlePlaces: 'Google Maps', buyer: 'Added by you' };
+
+/** Normalises an Indian or international phone number to E.164; null when it is not a plausible number. */
+function toE164(raw: string): string | null {
+  const digits = raw.replace(/[^\d+]/g, '');
+  if (digits.startsWith('+')) return /^\+[1-9]\d{7,14}$/.test(digits) ? digits : null;
+  const local = digits.replace(/^0+/, '').replace(/^91(?=\d{10}$)/, '');
+  return /^[6-9]\d{9}$/.test(local) ? `+91${local}` : null;
+}
+
 export function DealersStep({ view, caseId, reload, goTo }: StepProps) {
   const st = view.state;
   const req = st.requirement;
   const editable = st.status === 'sourcing' || st.status === 'deciding';
   const [radius, setRadius] = useState(25);
-  const [query, setQuery] = useState('');
-  const [found, setFound] = useState<PlaceCandidate[] | null>(null);
-  const search = useAction(async () => setFound(await api.post<PlaceCandidate[]>(`/cases/${caseId}/dealers/search`, { radiusKm: radius, query: query || undefined })));
+  const [found, setFound] = useState<DealerSearchResult | null>(null);
+  const [phones, setPhones] = useState<Record<string, string>>({});
+  const search = useAction(async () => { setFound(await api.post<DealerSearchResult>(`/cases/${caseId}/dealers/search`, { radiusKm: radius })); setPhones({}); });
   const add = useAction(async (body: object) => { await api.post(`/cases/${caseId}/dealers`, body); await reload(); });
   const remove = useAction(async (dealerId: string) => { await api.del(`/cases/${caseId}/dealers/${dealerId}`); await reload(); });
 
@@ -28,31 +43,48 @@ export function DealersStep({ view, caseId, reload, goTo }: StepProps) {
         <p className={s.muted}>Search nearby shops on the map or add dealers you already know. Nobody is contacted until you approve it.</p>
         {editable && (
           <form className={s.actions} onSubmit={(e) => { e.preventDefault(); void search.run(); }}>
-            <input className={s.input} style={{ maxWidth: 360 }} placeholder={`${req.lines.map((l) => l.itemName).join(' ')} dealer near ${st.buyer.city}`} value={query} onChange={(e) => setQuery(e.target.value)} />
-            <label className={s.small} htmlFor="rad">Within</label>
+            <label className={s.small} htmlFor="rad">Hardware and building-supply shops within</label>
             <select id="rad" className={s.input} style={{ maxWidth: 110 }} value={radius} onChange={(e) => setRadius(Number(e.target.value))}>{[5, 10, 25, 50].map((r) => <option key={r} value={r}>{r} km</option>)}</select>
-            <button className={s.btn} disabled={search.busy || !st.buyer.location}>{search.busy ? 'Searching…' : 'Search nearby'}</button>
-            {!st.buyer.location && <span className={`${s.small} ${s.muted}`}>Shop location was not shared, so map search is off. Add dealers below.</span>}
+            <button className={s.btn} disabled={search.busy}>{search.busy ? 'Searching…' : 'Search nearby'}</button>
+            {!st.buyer.location && <span className={`${s.small} ${s.muted}`}>Shop location was not shared, so the search centres on {st.buyer.city}.</span>}
           </form>
         )}
         <ErrorBox error={search.error} />
         {found && (
-          found.length === 0 ? <div className={s.empty}>No new dealers found. Try a wider radius or different words.</div> : (
-            <div className={s.tblWrap}>
-              <table className={s.tbl}>
-                <thead><tr><th>Shop (Google Maps)</th><th>Phone</th><th>City / state</th><th /></tr></thead>
-                <tbody>
-                  {found.map((p) => (
-                    <tr key={p.placeId}>
-                      <td><strong>{p.name}</strong><div className={`${s.small} ${s.muted}`}>{p.address}</div>{p.mapsUri && <a className={s.small} href={p.mapsUri} target="_blank" rel="noreferrer noopener">Map</a>}</td>
-                      <td>{p.phoneE164 ?? <span className={s.muted}>none listed</span>}</td>
-                      <td>{p.city ?? '?'} / {p.stateName ?? '?'}</td>
-                      <td><button className={`${s.btn} ${s.sm}`} disabled={add.busy} onClick={() => void add.run({ name: p.name, city: p.city ?? st.buyer.city, stateCode: null, stateName: p.stateName, phoneE164: p.phoneE164, address: p.address, source: 'googlePlaces', sourceRef: p.placeId, location: p.location })}>Add</button></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+          found.places.length === 0 ? <div className={s.empty}>No new shops found near {found.center.label}. Try a wider radius or add dealers you know below.</div> : (
+            <>
+              <p className={`${s.small} ${s.muted}`}>
+                {found.places.length} shops near {found.center.label}. Most map entries have no phone number listed; type the shop's WhatsApp number if you know it, or add it without one and fill it in later.
+              </p>
+              <div className={s.tblWrap}>
+                <table className={s.tbl}>
+                  <thead><tr><th>Shop</th><th>Type</th><th className={s.num}>Distance</th><th>Phone</th><th>City / state</th><th /></tr></thead>
+                  <tbody>
+                    {found.places.map((p) => {
+                      const typed = phones[p.placeId] ?? '';
+                      const phone = p.phoneE164 ?? (typed.trim() ? toE164(typed) : null);
+                      const badPhone = !p.phoneE164 && typed.trim() !== '' && phone === null;
+                      return (
+                        <tr key={p.placeId}>
+                          <td><strong>{p.name}</strong>{p.address && <div className={`${s.small} ${s.muted}`}>{p.address}</div>}{p.mapsUri && <a className={s.small} href={p.mapsUri} target="_blank" rel="noreferrer noopener">View on map</a>}</td>
+                          <td>{p.kind}</td>
+                          <td className={s.num}>{p.distanceKm === null ? '?' : `${p.distanceKm.toFixed(1)} km`}</td>
+                          <td>
+                            {p.phoneE164 ?? (
+                              <input className={s.input} style={{ maxWidth: 150 }} inputMode="tel" aria-label={`WhatsApp number for ${p.name}`} placeholder="none listed" value={typed} onChange={(e) => setPhones({ ...phones, [p.placeId]: e.target.value })} />
+                            )}
+                            {badPhone && <div className={`${s.small}`}><Tag kind="warn">not a valid number</Tag></div>}
+                          </td>
+                          <td>{p.city ?? '?'} / {p.stateName ?? '?'}</td>
+                          <td><button className={`${s.btn} ${s.sm}`} disabled={add.busy || badPhone} onClick={() => void add.run({ name: p.name, city: p.city ?? st.buyer.city, stateCode: null, stateName: p.stateName, phoneE164: phone, address: p.address || null, source: 'openStreetMap', sourceRef: p.placeId, location: p.location })}>Add</button></td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <p className={`${s.small} ${s.muted}`}>Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer noopener">OpenStreetMap contributors</a>.</p>
+            </>
           )
         )}
         <ErrorBox error={add.error} />
@@ -66,7 +98,7 @@ export function DealersStep({ view, caseId, reload, goTo }: StepProps) {
         <ul className={s.list}>
           {dealers.map((d) => (
             <li key={d.dealerId}>
-              <strong>{d.name}</strong> · {d.city} (GST state {d.stateCode}) · {d.phoneE164 ?? <Tag kind="warn">no phone</Tag>} · <Tag kind="gray">{d.source === 'googlePlaces' ? 'Google Maps' : 'Added by you'}</Tag>
+              <strong>{d.name}</strong> · {d.city} (GST state {d.stateCode}) · {d.phoneE164 ?? <Tag kind="warn">no phone</Tag>} · <Tag kind="gray">{SOURCE_LABEL[d.source] ?? d.source}</Tag>
               {editable && !st.quotes.some((q) => q.dealer.dealerId === d.dealerId) && <> <button className={`${s.btn} ${s.sec} ${s.sm}`} onClick={() => void remove.run(d.dealerId)}>Remove</button></>}
             </li>
           ))}
@@ -84,10 +116,12 @@ function ManualDealer({ onAdd, busy, defaultCity, defaultState }: { onAdd: (b: o
   const [phone, setPhone] = useState('');
   const [city, setCity] = useState(defaultCity);
   const [stateCode, setStateCode] = useState(defaultState);
+  const [phoneError, setPhoneError] = useState<string | null>(null);
   const submit = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
-    const digits = phone.replace(/[^\d+]/g, '');
-    const e164 = /^\+/.test(digits) ? digits : `+91${digits.slice(-10)}`;
+    const e164 = toE164(phone);
+    if (!e164) { setPhoneError('Enter a 10-digit Indian mobile number, or the full number with + and country code.'); return; }
+    setPhoneError(null);
     await onAdd({ name: name.trim(), city: city.trim(), stateCode, phoneE164: e164, address: null, source: 'buyer', sourceRef: null, location: null });
     setName(''); setPhone('');
   };
@@ -100,6 +134,7 @@ function ManualDealer({ onAdd, busy, defaultCity, defaultState }: { onAdd: (b: o
         <div><label className={s.label} htmlFor="dc">City</label><input id="dc" className={s.input} required maxLength={80} value={city} onChange={(e) => setCity(e.target.value)} /></div>
         <div><label className={s.label} htmlFor="ds">State</label><select id="ds" className={s.input} value={stateCode} onChange={(e) => setStateCode(e.target.value)}>{GST_STATES.map(([c, n]) => <option key={c} value={c}>{n}</option>)}</select></div>
       </div>
+      {phoneError && <p className={s.small} role="alert"><Tag kind="warn">{phoneError}</Tag></p>}
       <div className={s.actions}><button className={`${s.btn} ${s.sec}`} disabled={busy}>Add dealer</button></div>
     </form>
   );

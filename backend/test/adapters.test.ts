@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { fetchJson } from '../src/adapters/http';
-import { GoogleMaps, stateCodeFor, toE164 } from '../src/adapters/maps';
+import { haversineKm, OpenStreetMap, OVERPASS_ENDPOINTS, stateCodeFor, toE164 } from '../src/adapters/maps';
 import { SecretReader } from '../src/adapters/secrets';
 import { SarvamSpeechToText } from '../src/adapters/speech';
 import { MemoryEvidenceStore } from '../src/adapters/storage';
@@ -33,19 +33,60 @@ describe('Tavily', () => {
   });
 });
 
-describe('Google Maps', () => {
-  test('maps Places results and caps radius', async () => {
-    const f = ok({ places: [{ id: 'p', displayName: { text: 'Shop' }, formattedAddress: 'Pune', internationalPhoneNumber: '+91 98220 12345', location: { latitude: 1, longitude: 2 }, addressComponents: [{ longText: 'Pune', types: ['locality'] }, { longText: 'Maharashtra', types: ['administrative_area_level_1'] }] }, { id: 'q' }] });
-    const r = await new GoogleMaps(key, f).searchDealers('hinge dealer', { lat: 1, lng: 2 }, 900_000);
-    expect(r[0]).toEqual({ placeId: 'p', name: 'Shop', address: 'Pune', phoneE164: '+919822012345', city: 'Pune', stateName: 'Maharashtra', location: { lat: 1, lng: 2 }, mapsUri: null });
-    expect(r[1]).toMatchObject({ name: 'Unnamed place', phoneE164: null, city: null });
-    expect(JSON.parse(f.mock.calls[0][1].body).locationBias.circle.radius).toBe(50_000);
-    expect(f.mock.calls[0][1].headers['X-Goog-FieldMask']).toMatch(/internationalPhoneNumber/);
+describe('OpenStreetMap', () => {
+  const near = { lat: 19.34, lng: 72.8 };
+  const overpass = {
+    elements: [
+      { type: 'node', id: 1, lat: 19.35, lon: 72.81, tags: { name: 'Laxmi Hardware', shop: 'hardware', phone: '+91 98220 12345; +91 22 1234 5678', 'addr:city': 'Vasai' } },
+      { type: 'way', id: 2, center: { lat: 19.5, lon: 72.9 }, tags: { name: 'Prince Metal Works', craft: 'metal_construction', 'addr:state': 'Maharashtra' } },
+      { type: 'node', id: 3, lat: 19.34, lon: 72.8, tags: { shop: 'hardware' } },
+    ],
+  };
+  const noSleep = async () => undefined;
+
+  test('maps shops: phone first, then nearest; unnamed dropped; radius capped; identifying User-Agent', async () => {
+    const f = jest.fn().mockResolvedValue(new Response(JSON.stringify(overpass), { status: 200 }));
+    const r = await new OpenStreetMap('FMD-test', f, noSleep).searchDealers(near, 900_000);
+    expect(r.map((p) => [p.placeId, p.name, p.phoneE164, p.kind, p.city, p.stateName])).toEqual([
+      ['node/1', 'Laxmi Hardware', '+919822012345', 'hardware', 'Vasai', null],
+      ['way/2', 'Prince Metal Works', null, 'metal_construction', null, 'Maharashtra'],
+    ]);
+    expect(r[0].mapsUri).toBe('https://www.openstreetmap.org/node/1');
+    expect(r[0].distanceKm).toBeCloseTo(1.5, 0);
+    const body = decodeURIComponent(String(f.mock.calls[0][1].body));
+    expect(body).toMatch(/around:50000,19.34,72.8/);
+    expect(f.mock.calls[0][1].headers['user-agent']).toBe('FMD-test');
   });
-  test('road distance', async () => {
-    expect(await new GoogleMaps(key, ok({ routes: [{ distanceMeters: 1234 }] })).roadDistanceMeters({ lat: 1, lng: 2 }, { lat: 3, lng: 4 })).toBe(1234);
-    await expect(new GoogleMaps(key, ok({})).roadDistanceMeters({ lat: 1, lng: 2 }, { lat: 3, lng: 4 })).rejects.toThrow(/No road route/);
+
+  test('first server to answer wins; all busy is an explicit error', async () => {
+    const f = jest.fn().mockImplementation(async (url: string) => (url.includes('overpass-api.de') ? new Response('busy', { status: 502 }) : new Response(JSON.stringify(overpass), { status: 200 })));
+    expect(await new OpenStreetMap('ua', f, noSleep).searchDealers(near, 1000)).toHaveLength(2);
+    expect(f).toHaveBeenCalledTimes(OVERPASS_ENDPOINTS.length);
+    const busy = jest.fn().mockResolvedValue(new Response('busy', { status: 504 }));
+    await expect(new OpenStreetMap('ua', busy, noSleep).searchDealers(near, 1000)).rejects.toMatchObject({ code: 'EXTERNAL_API', message: expect.stringMatching(/busy/) });
   });
+
+  test('geocodes in India with caching, reads state at a point, and spaces Nominatim calls', async () => {
+    const sleeps: number[] = [];
+    const f = jest.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify([{ lat: '19.3428', lon: '72.8054', display_name: 'Vasai, Palghar, Maharashtra, India' }])))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ address: { state: 'Maharashtra' } })))
+      .mockResolvedValueOnce(new Response(JSON.stringify([])));
+    const osm = new OpenStreetMap('ua', f, async (ms) => { sleeps.push(ms); });
+    expect(await osm.geocode('Vasai, India')).toEqual({ lat: 19.3428, lng: 72.8054, label: 'Vasai, Palghar, Maharashtra, India' });
+    expect(await osm.geocode('vasai, india')).toMatchObject({ lat: 19.3428 });
+    expect(await osm.stateAt(near)).toBe('Maharashtra');
+    expect(await osm.geocode('Atlantis')).toBeNull();
+    expect(f).toHaveBeenCalledTimes(3);
+    expect(String(f.mock.calls[0][0])).toMatch(/nominatim\.openstreetmap\.org\/search\?.*countrycodes=in/);
+    expect(sleeps.length).toBeGreaterThanOrEqual(1);
+  });
+
+  test('road distance from OSRM', async () => {
+    expect(await new OpenStreetMap('ua', ok({ code: 'Ok', routes: [{ distance: 466567.9 }] })).roadDistanceMeters(near, { lat: 23.02, lng: 72.57 })).toBe(466567.9);
+    await expect(new OpenStreetMap('ua', ok({ code: 'NoRoute', routes: [] })).roadDistanceMeters(near, near)).rejects.toThrow(/No road route/);
+  });
+
   test('phone and state helpers', () => {
     expect(toE164('098220 12345')).toBe('+919822012345');
     expect(toE164('+44 20 7946 0958')).toBe('+442079460958');
@@ -53,9 +94,9 @@ describe('Google Maps', () => {
     expect(stateCodeFor(' Maharashtra ')).toBe('27');
     expect(stateCodeFor('Atlantis')).toBeNull();
     expect(stateCodeFor(null)).toBeNull();
+    expect(haversineKm({ lat: 19.34, lng: 72.8 }, { lat: 19.34, lng: 72.8 })).toBe(0);
   });
 });
-
 describe('Sarvam speech', () => {
   test('sends codemix request and returns transcript', async () => {
     const f = ok({ transcript: ' mujhe 100 hinges chahiye ', language_code: 'hi-IN' });
