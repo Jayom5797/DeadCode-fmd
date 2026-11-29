@@ -31,7 +31,15 @@ Edit `.projenrc.ts` (not generated files) in `core`, `backend` and `infra`, then
 
 ## Run locally
 
-The frontend talks to a deployed API: `cd frontend && FMD_API_ORIGIN=https://<AppUrl host> npm run dev`.
+The frontend runs locally against the deployed AWS backend; no local backend is needed. The Vite dev server proxies `/api`, `/config.json` and `/wa` (WhatsApp gateway, including its websocket) to the deployed `AppUrl`, so the browser sees a single origin and no CORS setup is required. Sign-in goes directly to Cognito.
+
+```bash
+cd frontend && npm install
+FMD_API_ORIGIN=https://<AppUrl host> npm run dev          # macOS / Linux / Git Bash
+$env:FMD_API_ORIGIN='https://<AppUrl host>'; npm run dev  # Windows PowerShell
+```
+
+The frontend imports types from `@findmydeal/backend` and `@findmydeal/core`, so clone the whole repository. `npm run dev` works without building them; `npm run build` type-checks, so build them first (`cd core && npm install && npx tsc`, then the same in `backend`). Sign-in accounts are created by the project owner in Cognito.
 
 ## Deploy, monitor, destroy
 
