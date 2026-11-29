@@ -10,6 +10,9 @@ SHOTS = ROOT / "docs" / "screenshots"
 OUT = Path(__file__).resolve().parent / "fmd-hero.png"
 FONT_BOLD = "C:/Windows/Fonts/segoeuib.ttf"
 FONT = "C:/Windows/Fonts/segoeui.ttf"
+# Screens shown on the devices (files in docs/screenshots).
+LAPTOP_SHOT = "signin.png"
+PHONE_SHOT = "phone-home.png"
 
 W, H = 2400, 1400
 SKY = (0, 186, 242)
@@ -72,7 +75,7 @@ def laptop(canvas):
     d = ImageDraw.Draw(canvas)
     d.polygon(lid, fill=(28, 30, 36))
     d.line(lid + [lid[0]], fill=(120, 126, 138), width=4)
-    screen = Image.open(SHOTS / "compare.png").convert("RGB").crop((0, 0, 1440, 920))
+    screen = Image.open(SHOTS / LAPTOP_SHOT).convert("RGB").crop((0, 0, 1440, 900))
     canvas.alpha_composite(warp(screen, disp, canvas.size))
     # Glass reflection on the display.
     glare = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
@@ -105,7 +108,7 @@ def phone(canvas):
     bd.rounded_rectangle((0, 0, pw - 1, ph - 1), radius=70, fill=(26, 28, 34), outline=(150, 156, 168), width=5)
     inset = 16
     sw, sh = pw - 2 * inset, ph - 2 * inset
-    raw = Image.open(SHOTS / "phone-dealers.png").convert("RGB")
+    raw = Image.open(SHOTS / PHONE_SHOT).convert("RGB")
     status = 64  # status-bar strip so the notch does not cover the app header
     app = raw.resize((sw, int(raw.height * sw / raw.width)), Image.LANCZOS).crop((0, 0, sw, sh - status))
     shot = Image.new("RGB", (sw, sh), raw.getpixel((5, 5)))
