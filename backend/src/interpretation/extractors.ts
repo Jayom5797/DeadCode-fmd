@@ -110,16 +110,46 @@ export function extractRequest(llm: StructuredLlm, transcript: string): Promise<
 
 export interface SearchResult { readonly url: string; readonly title: string; readonly content: string }
 
+/** Longest internal spec key; keeps identifiers readable in logs and the ledger. */
+const MAX_SPEC_KEY_LENGTH = 40;
+
+/** Suggested values kept per spec; matches ChecklistSpec.options in session/events.ts. Buyers can type any other value. */
+const MAX_SPEC_OPTIONS = 12;
+
+/** HSN is handled by its own optional step (enter, look up or skip), so it is not a spec question. */
+const HSN_SPEC_KEY = /^hsn/;
+
+/**
+ * Internal identifier for a spec, derived deterministically from the model's naming hint (or the label
+ * when the hint has no Latin letters or digits): "cable_type" -> "cableType", "Cat 6" -> "cat6",
+ * "4-pair count" -> "spec4PairCount". Returns null when neither yields an identifier.
+ * The key is never shown to users and decides no outcome; the model's free-form hint used to fail
+ * validation (e.g. "cable_type"), so identifiers are our job, not the model's.
+ */
+export function specKeyFor(hint: string, label: string): string | null {
+  const camel = (text: string): string => {
+    const words = text.normalize('NFKD').replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    return words.map((w, i) => (i === 0 ? w : w[0].toUpperCase() + w.slice(1))).join('');
+  };
+  const raw = camel(hint) || camel(label);
+  if (!raw) return null;
+  const key = /^[a-z]/.test(raw) ? raw : `spec${raw[0].toUpperCase()}${raw.slice(1)}`;
+  return key.slice(0, MAX_SPEC_KEY_LENGTH);
+}
+
 export const ResearchExtraction = z.object({
   specs: z.array(z.object({
-    key: z.string().regex(/^[a-z][a-zA-Z0-9]*$/).describe('camelCase identifier, e.g. "size", "material"'),
+    key: z.string().max(80).describe('Short English name for this spec in camelCase, e.g. "size", "material", "cableCategory"'),
     label: z.string().min(1),
-    whyItMatters: z.string().min(1).max(300),
-    options: z.array(z.string().min(1)).max(12).describe('Common values named in the sources'),
+    // No length or count limits: output size is already bounded by maxTokens, and limits on fields that are
+    // grounded or merely displayed rejected whole research runs (40+ pipe sizes, a long hsn.code).
+    // groundResearch() does the real checking and trims options to MAX_SPEC_OPTIONS.
+    whyItMatters: z.string().min(1),
+    options: z.array(z.string()).describe('Common values named in the sources'),
     sourceUrl: z.string().describe('URL of the search result that supports this spec'),
     evidence: z.string().min(1).describe('Verbatim sentence or phrase from that result\'s content'),
-  })).max(10),
-  hsn: z.object({ code: z.string().regex(/^\d{4,8}$/), sourceUrl: z.string(), evidence: z.string().min(1) }).nullable()
+  })),
+  hsn: z.object({ code: z.string().describe('HSN code digits as printed, e.g. "8302" or "8302 10 10"'), sourceUrl: z.string(), evidence: z.string().min(1) }).nullable()
     .describe('HSN code only if a source states it'),
 });
 export type ResearchExtraction = z.infer<typeof ResearchExtraction>;
@@ -131,10 +161,17 @@ export type ResearchExtraction = z.infer<typeof ResearchExtraction>;
 export function groundResearch(r: ResearchExtraction, results: readonly SearchResult[]): { research: ResearchExtraction; dropped: number } {
   const byUrl = new Map(results.map((x) => [x.url, x]));
   const ok = (url: string, ev: string): boolean => { const src = byUrl.get(url); return !!src && isGrounded(ev, `${src.title} ${src.content}`); };
-  const specs = r.specs.filter((s) => ok(s.sourceUrl, s.evidence));
+  const specs = r.specs.flatMap((s) => {
+    const key = specKeyFor(s.key, s.label);
+    return key && ok(s.sourceUrl, s.evidence) ? [{ ...s, key, options: [...new Set(s.options.map((o) => o.trim()).filter(Boolean))].slice(0, MAX_SPEC_OPTIONS) }] : [];
+  }).filter((s) => !HSN_SPEC_KEY.test(s.key));
   const unique = specs.filter((s, i) => specs.findIndex((x) => x.key === s.key) === i);
-  const hsn = r.hsn && ok(r.hsn.sourceUrl, r.hsn.evidence) && isGrounded(r.hsn.code, r.hsn.evidence) ? r.hsn : null;
-  return { research: { specs: unique, hsn }, dropped: r.specs.length - unique.length };
+  // Codes are often printed with spaces ("8302 10 10"): keep the digits and require them in the evidence.
+  const hsnCode = r.hsn ? r.hsn.code.replace(/\D/g, '') : '';
+  const hsn = r.hsn && /^\d{4,8}$/.test(hsnCode) && ok(r.hsn.sourceUrl, r.hsn.evidence) && r.hsn.evidence.replace(/(\d)\s(?=\d)/g, '$1').includes(hsnCode)
+    ? { ...r.hsn, code: hsnCode } : null;
+  const hsnSpecs = r.specs.filter((s) => HSN_SPEC_KEY.test(specKeyFor(s.key, s.label) ?? '')).length;
+  return { research: { specs: unique, hsn }, dropped: r.specs.length - hsnSpecs - unique.length };
 }
 
 export function extractResearch(llm: StructuredLlm, itemName: string, usage: string | null, results: readonly SearchResult[]): Promise<ExtractResult<ResearchExtraction>> {
@@ -146,7 +183,8 @@ export function extractResearch(llm: StructuredLlm, itemName: string, usage: str
     toolDescription: 'Record the specifications a buyer must decide before requesting quotes',
     system: `${COMMON_RULES}\nFrom the web sources only, list the specifications that define this item when buying it from a dealer (size, material, finish, grade, type, standard). Each spec must cite one source URL and copy evidence verbatim from it. Skip anything the sources do not support.`,
     content: [{ text: `Item: ${itemName}\nUsage: ${usage ?? 'not stated'}\n\nSources:\n${sources}` }],
-    maxTokens: 2500,
+    // Long option lists (pipe sizes) exceeded 2500 tokens and truncated the tool call.
+    maxTokens: 4000,
     verify: (r) => (groundResearch(r, results).research.specs.length ? [] : ['No spec is supported by verbatim evidence from the sources']),
   });
 }

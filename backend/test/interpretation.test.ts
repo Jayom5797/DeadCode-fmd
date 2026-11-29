@@ -1,6 +1,6 @@
 import { ConverseCommand } from '@aws-sdk/client-bedrock-runtime';
 import { z } from 'zod';
-import { countsFor, groundHsn, groundResearch, numbersNotInFacts, verifyDocument, verifyQuote } from '../src/interpretation/extractors';
+import { countsFor, groundHsn, groundResearch, numbersNotInFacts, specKeyFor, verifyDocument, verifyQuote } from '../src/interpretation/extractors';
 import { isGrounded, numberAppearsIn, numbersIn } from '../src/interpretation/grounding';
 import { BedrockStructuredLlm } from '../src/interpretation/llm';
 
@@ -54,6 +54,32 @@ describe('research grounding', () => {
     expect(r.research.specs.map((s) => s.key)).toEqual(['size']);
     expect(r.dropped).toBe(3);
     expect(r.research.hsn?.code).toBe('8302');
+  });
+  test('accepts model keys in any format and derives a valid internal key', () => {
+    const cable = [{ url: 'https://c.example/e', title: 'Ethernet cable guide', content: 'Cat 6 cable supports 1 Gbps. Conductor is solid copper. HSN 8544 42 99 applies.' }];
+    const at = { whyItMatters: 'x', options: [], sourceUrl: 'https://c.example/e' };
+    const r = groundResearch({
+      specs: [
+        { ...at, key: 'cable_category', label: 'Cable category', evidence: 'Cat 6 cable supports 1 Gbps', options: [...Array.from({ length: 45 }, (_, i) => `Cat ${i}`), 'Cat 0', ' '] },
+        { ...at, key: 'Conductor Material', label: 'Conductor material', evidence: 'Conductor is solid copper' },
+        { ...at, key: 'conductor-material', label: 'Conductor', evidence: 'Conductor is solid copper' },
+        { ...at, key: 'hsn_code', label: 'HSN code', evidence: 'HSN 8544 42 99 applies' },
+      ],
+      hsn: { code: '8544 42 99', sourceUrl: 'https://c.example/e', evidence: 'HSN 8544 42 99 applies' },
+    }, cable);
+    expect(r.research.specs.map((s) => s.key)).toEqual(['cableCategory', 'conductorMaterial']);
+    expect(r.research.specs[0].options).toHaveLength(12);
+    expect(r.dropped).toBe(1);
+    expect(r.research.hsn?.code).toBe('85444299');
+  });
+  test('specKeyFor normalises hints and falls back to the label', () => {
+    expect(specKeyFor('cable_type', 'Cable type')).toBe('cableType');
+    expect(specKeyFor('cableCategory', 'x')).toBe('cableCategory');
+    expect(specKeyFor('Cat 6', 'x')).toBe('cat6');
+    expect(specKeyFor('4-pair count', 'x')).toBe('spec4PairCount');
+    expect(specKeyFor('तार', 'Wire gauge')).toBe('wireGauge');
+    expect(specKeyFor('', '')).toBeNull();
+    expect(specKeyFor('a'.repeat(80), 'x')).toHaveLength(40);
   });
   test('HSN must be stated in its evidence', () => {
     const r = groundResearch({ specs: [], hsn: { code: '7318', sourceUrl: 'https://a.example/x', evidence: 'HSN code 8302 applies' } }, results);
