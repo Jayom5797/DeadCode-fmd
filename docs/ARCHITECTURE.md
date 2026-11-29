@@ -53,6 +53,10 @@ prototype/  static clickable prototype (reference only)
 4. Researched specs are kept only if their evidence sentence is verbatim in the cited web page; dropped specs are counted and shown.
 5. Values from bills and photos are "needs confirmation" until the buyer confirms them; conflicting sources block the requirement until resolved.
 6. Money, GST, totals, scores, recommendations and counter-offers are deterministic code in layers 4–5.
+7. **Dealer quotes (relaxes the "reject invalid LLM output" rule, by name):** the quote schema checks shape only. `groundQuote()` keeps each value only if its quote is verbatim in the dealer's text, its numbers appear in that quote, and it is well-formed; anything else is dropped and becomes missing, so the comparison shows it as unknown and the follow-up asks the dealer. Nothing is guessed or corrected. Why: Nova Pro filled optional fields with invented values (GST 0%, freight ₹0, specs read out by our agent), and rejecting the whole extraction lost 4 of 5 readings of a real call. Unknown line ids still trigger a retry, then a visible error.
+8. Call transcripts are grounded in the dealer's lines only (`dealerSpeech()`: `User:`/`Dealer:`), so what our agent read out cannot become the dealer's offer.
+9. A price in another unit than the order (₹11 per metre for 100 pieces) is not converted: the line has no comparable price and the follow-up asks for the price per ordered unit.
+10. Locations: a device location outside the buyer's GST state, or more than 75 km from the typed city, is rejected when a case is opened. Dealer positions carry a label saying where they came from (map, city name, or the dispatch place the dealer named), shown with every freight estimate.
 
 ## Buyer control
 

@@ -99,6 +99,7 @@ export function DealersStep({ view, caseId, reload, goTo }: StepProps) {
           {dealers.map((d) => (
             <li key={d.dealerId}>
               <strong>{d.name}</strong> · {d.city} (GST state {d.stateCode}) · {d.phoneE164 ?? <Tag kind="warn">no phone</Tag>} · <Tag kind="gray">{SOURCE_LABEL[d.source] ?? d.source}</Tag>
+              <div className={`${s.small} ${s.muted}`}>{d.location ? `Location for transport: ${d.locationLabel ?? 'map position'}` : 'Location unknown: transport cannot be estimated; the call agent asks where the dealer dispatches from.'}</div>
               {editable && !st.quotes.some((q) => q.dealer.dealerId === d.dealerId) && <> <button className={`${s.btn} ${s.sec} ${s.sm}`} onClick={() => void remove.run(d.dealerId)}>Remove</button></>}
             </li>
           ))}

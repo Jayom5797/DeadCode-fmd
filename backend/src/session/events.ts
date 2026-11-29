@@ -48,6 +48,10 @@ export const BuyerProfile = z.object({
   stateCode: StateCode,
   city: z.string().min(1).max(80),
   location: z.object({ lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180) }).nullable(),
+  /** Delivery address or area as the buyer typed it; told to dealers on calls for transport quotes. */
+  address: z.string().max(200).nullable().optional(),
+  /** Map label of the location, e.g. "Vasai West, Palghar, Maharashtra". */
+  locationLabel: z.string().max(300).nullable().optional(),
 });
 
 export const CaseDealer = CoreDealer.extend({
@@ -56,6 +60,8 @@ export const CaseDealer = CoreDealer.extend({
   source: z.enum(['openStreetMap', 'googlePlaces', 'buyer']),
   sourceRef: z.string().nullable(),
   location: z.object({ lat: z.number(), lng: z.number() }).nullable(),
+  /** Where the location came from, shown with distances, e.g. "Mumbai, Maharashtra (from the city name)". */
+  locationLabel: z.string().max(300).nullable().optional(),
 });
 
 export const LineMandate = z.object({ targetPaise: PaiseAmount, walkAwayPaise: PaiseAmount }).refine((m) => m.targetPaise <= m.walkAwayPaise, 'target must not exceed walk-away');
@@ -108,6 +114,8 @@ export const CaseEvent = z.discriminatedUnion('type', [
   e('requirement.confirmed', { requiredWithinDays: z.number().int().positive().nullable() }),
   e('dealer.added', { dealer: CaseDealer }),
   e('dealer.removed', { dealerId: Id }),
+  /** Dealer position learned later, e.g. the dispatch place the dealer named on a call. */
+  e('dealer.located', { dealerId: Id, location: z.object({ lat: z.number(), lng: z.number() }), label: z.string().min(1).max(300), evidenceId: Id }),
   e('mandate.set', { mandate: Mandate }),
   e('outreach.approved', { dealerIds: z.array(Id).min(1), channel: z.enum(['whatsapp', 'call']) }),
   e('outreach.sent', { dealerId: Id, channel: z.enum(['whatsapp', 'call']), messageId: z.string().min(1), evidenceId: Id }),

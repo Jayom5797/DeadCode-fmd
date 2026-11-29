@@ -19,6 +19,8 @@ export interface CallBrief {
   readonly itemName: string;
   readonly quantity: string;
   readonly specifications: string;
+  /** Where the goods go (buyer's area and city), so the dealer can quote transport. Never the buyer's limits. */
+  readonly deliveryLocation: string;
 }
 
 export interface DispatchResult {
@@ -42,10 +44,12 @@ export const OMNIDIM_EXTRACTED_VARIABLES = [
   { key: 'delivery_days', prompt: 'Delivery time the dealer stated, in days. Empty if not stated.' },
   { key: 'gst', prompt: 'What the dealer said about GST: included, extra, or the rate. Empty if not stated.' },
   { key: 'transport', prompt: 'What the dealer said about transport or freight charges. Empty if not stated.' },
+  { key: 'dispatch_from', prompt: 'Place the dealer said the goods are dispatched from, or where their shop is. Empty if not stated.' },
   { key: 'payment_terms', prompt: 'Payment terms the dealer stated, e.g. advance percent. Empty if not stated.' },
 ] as const;
 
-const LANGUAGES: Record<CallLanguage, string[]> = { hi: ['Hindi', 'English'], mr: ['Marathi', 'Hindi', 'English'], en: ['English', 'Hindi'] };
+/** Every call can switch to the dealer's preferred language; the first entry is the opening language. */
+const LANGUAGES: Record<CallLanguage, string[]> = { hi: ['Hindi', 'Marathi', 'English'], mr: ['Marathi', 'Hindi', 'English'], en: ['English', 'Hindi', 'Marathi'] };
 
 // ---------- OmniDimension ----------
 
@@ -107,6 +111,7 @@ export class OmniDimensionProvider implements CallingProvider {
         specifications: b.specifications,
         disclosure: b.disclosure,
         language: b.language,
+        delivery_location: b.deliveryLocation,
       },
       metadata: { case_id: b.caseId, quote_call_id: b.quoteCallId, account: acc.name },
       __languages: LANGUAGES[b.language],

@@ -1,13 +1,13 @@
 import {
   checkClaims, evaluateQuotes, finalizeBlockers, formatInr, landedCost, lineGstRate, Quote, Recommendation, Requirement,
 } from '@findmydeal/core';
-import { Maps, PlaceCandidate, stateCodeFor } from '../adapters/maps';
+import { haversineKm, Maps, PlaceCandidate, stateCodeFor } from '../adapters/maps';
 import { SpeechToText, Transcription } from '../adapters/speech';
 import { WebSearch } from '../adapters/webSearch';
 import { GatewayInbound, Messenger } from '../adapters/whatsapp';
 import { AppError } from '../errors';
 import {
-  ChecklistForExtraction, countsFor, extractDocument, extractHsn, extractQuote, extractRequest, extractResearch, groundHsn, groundResearch, LineForQuote, SearchResult,
+  ChecklistForExtraction, countsFor, extractDocument, extractHsn, extractQuote, extractRequest, extractResearch, groundHsn, groundResearch, LineForQuote, QuoteExtraction, SearchResult,
 } from '../interpretation/extractors';
 import { ContentPart, ExtractResult, StructuredLlm } from '../interpretation/llm';
 import { agreementHash, describePayment, renderAgreement } from '../planning/agreement';
@@ -44,6 +44,8 @@ export const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
  * sent within one API call (29 s limit).
  */
 export const MAX_DEALERS_PER_SEND = 5;
+/** A shop location farther than this from the typed city is treated as a wrong device location (city limits plus suburbs). */
+export const MAX_SHOP_KM_FROM_CITY = 75;
 
 export interface CaseView {
   readonly state: CaseState;
@@ -79,8 +81,39 @@ export class ProcurementService {
 
   // ---------- Case ----------
 
-  open(actor: Actor, buyer: BuyerProfile): Promise<CaseState> {
+  async open(actor: Actor, buyer: BuyerProfile): Promise<CaseState> {
+    if (buyer.location) await this.checkShopLocation(buyer, buyer.location);
     return this.cases.open(actor, buyer);
+  }
+
+  /** Map search for the buyer's shop or delivery address; the buyer confirms the result before using it. */
+  async findPlace(query: string): Promise<{ lat: number; lng: number; label: string }> {
+    const hit = await this.x.maps.geocode(query);
+    if (!hit) throw new AppError('VALIDATION', `Could not find "${query}" on the map`, 'Add the area or a landmark and the city, e.g. "Vasai West, Palghar"');
+    return hit;
+  }
+
+  /**
+   * Laptop browsers often guess location from the network and can be hundreds of km off (a Mumbai
+   * shop was placed in Bengaluru). A location outside the chosen GST state, or far from the typed
+   * city, is rejected instead of being used for dealer search and freight.
+   */
+  private async checkShopLocation(buyer: BuyerProfile, at: { lat: number; lng: number }): Promise<void> {
+    let stateName: string | null;
+    let city: { lat: number; lng: number; label: string } | null;
+    try {
+      [stateName, city] = await Promise.all([this.x.maps.stateAt(at), this.x.maps.geocode(`${buyer.city}, India`)]);
+    } catch (e) {
+      throw new AppError('EXTERNAL_API', `Could not check the shop location on the map: ${(e as Error).message}`, 'Try again, or start without a location');
+    }
+    const code = stateCodeFor(stateName);
+    if (code && code !== buyer.stateCode) {
+      throw new AppError('VALIDATION', `The shop location is in ${stateName}, not in the state you chose`, 'Find your shop by address instead, or start without a location');
+    }
+    if (city) {
+      const km = haversineKm(at, city);
+      if (km > MAX_SHOP_KM_FROM_CITY) throw new AppError('VALIDATION', `The shop location is ${Math.round(km)} km from ${buyer.city}`, 'Find your shop by address instead, or start without a location');
+    }
   }
 
   async view(caseId: string, actor: Actor): Promise<CaseView> {
@@ -281,7 +314,7 @@ export class ProcurementService {
     const state = await this.cases.get(caseId, actor);
     this.requireRequirement(state);
     const center = state.buyer.location
-      ? { ...state.buyer.location, label: `Your shop location (${state.buyer.city})` }
+      ? { ...state.buyer.location, label: state.buyer.locationLabel ?? `Your shop location (${state.buyer.city})` }
       : await this.x.maps.geocode(`${state.buyer.city}, India`);
     if (!center) throw new AppError('VALIDATION', `Could not find "${state.buyer.city}" on the map`, 'Share your shop location, or add dealers you know yourself');
     const found = await this.x.maps.searchDealers(center, radiusKm * 1000);
@@ -304,11 +337,33 @@ export class ProcurementService {
     // Map entries rarely carry the state: read it from the map at the shop's position.
     if (!stateCode && input.location) stateCode = stateCodeFor(await this.x.maps.stateAt(input.location).catch(() => null));
     if (!stateCode) throw new AppError('VALIDATION', `State of ${input.name} is unknown`, 'Choose the dealer\'s state; GST depends on it');
-    const dealer: CaseDealer = { dealerId: this.cases.newId('dlr'), name: input.name, city: input.city, stateCode, phoneE164: input.phoneE164, address: input.address, source: input.source, sourceRef: input.sourceRef, location: input.location };
+    const placed = input.location ? { location: input.location, locationLabel: 'shop position on OpenStreetMap' } : await this.approximateDealerLocation(input.address, input.city);
+    const dealer: CaseDealer = { dealerId: this.cases.newId('dlr'), name: input.name, city: input.city, stateCode, phoneE164: input.phoneE164, address: input.address, source: input.source, sourceRef: input.sourceRef, ...placed };
     const next = await this.cases.dispatch(caseId, actor, [{ type: 'dealer.added', dealer }]);
     if (dealer.phoneE164) await this.repo.putIndex('dealerPhone', dealer.phoneE164, caseId, dealer.dealerId);
     return next;
   }
+  /**
+   * Approximate position for a dealer the buyer typed in, from the address or city, so freight can be
+   * estimated. The label says it is approximate and is shown with every distance. A map lookup failure
+   * leaves the location unknown, which the comparison shows as "Dealer location unknown".
+   */
+  private async approximateDealerLocation(address: string | null, city: string): Promise<{ location: { lat: number; lng: number } | null; locationLabel: string | null }> {
+    const query = `${address ? `${address}, ` : ''}${city}, India`;
+    const hit = await this.x.maps.geocode(query).catch(() => null);
+    return hit
+      ? { location: { lat: hit.lat, lng: hit.lng }, locationLabel: `${hit.label} (approximate, from the ${address ? 'address' : 'city name'})` }
+      : { location: null, locationLabel: null };
+  }
+
+  /** Dispatch place the dealer named in a call or message, placed on the map; evidence is the dealer's words. */
+  private async dispatchLocationEvents(dealer: CaseDealer, x: QuoteExtraction, evidenceId: string): Promise<Ev[]> {
+    if (!x.dispatchFrom) return [];
+    const hit = await this.x.maps.geocode(`${x.dispatchFrom.place}, India`).catch(() => null);
+    if (!hit) return [];
+    return [{ type: 'dealer.located', dealerId: dealer.dealerId, location: { lat: hit.lat, lng: hit.lng }, label: `${hit.label} (approximate; ${dealer.name} said: "${x.dispatchFrom.quote}")`.slice(0, 300), evidenceId }];
+  }
+
   removeDealer(caseId: string, actor: Actor, dealerId: string): Promise<CaseState> {
     return this.cases.dispatch(caseId, actor, [{ type: 'dealer.removed', dealerId }]);
   }
@@ -394,15 +449,27 @@ export class ProcurementService {
     this.checkBudget(state);
     const ev = await this.cases.storeTextEvidence(caseId, 'callTranscript', `Call with ${dealer.name}`, transcript, { dealerId });
     const r = await extractQuote(this.x.llm, transcript, linesForQuote(req), 'callTranscript');
-    const claims = claimsFromCall(r.value, dealerId, ev.evidence.evidenceId, this.cases.now(), () => this.cases.newId('clm'));
+    logDropped(caseId, dealerId, 'call', r.dropped);
+    const claims = claimsFromCall(r.value, req, dealerId, ev.evidence.evidenceId, this.cases.now(), () => this.cases.newId('clm'));
     const a = assembleQuote(r.value, { requirement: req, dealer, quoteId: this.cases.newId('q'), source: 'callTranscript', evidenceIds: [ev.evidence.evidenceId] });
     const events: Ev[] = [ev, { type: 'dealer.replied', dealerId, evidenceId: ev.evidence.evidenceId }, this.usage('call extraction', r)];
     if (claims.length) events.push({ type: 'claims.recorded', claims });
     if (a.quote) events.push({ type: 'quote.recorded', quote: a.quote });
     if (a.missing.length) events.push({ type: 'quote.followup', dealerId, missing: [...a.missing], evidenceId: ev.evidence.evidenceId });
+    events.push(...await this.dispatchLocationEvents(dealer, r.value, ev.evidence.evidenceId));
     return this.cases.dispatch(caseId, actor, events);
   }
 
+  /** Buyer-initiated: reads a finished call's saved transcript again (e.g. after the reader improved). */
+  async rereadCall(caseId: string, actor: Actor, quoteCallId: string): Promise<CaseState> {
+    if (actor.kind !== 'buyer') throw new AppError('FORBIDDEN', 'Only the buyer can re-read a call', 'Sign in');
+    const state = await this.cases.get(caseId, actor);
+    const call = state.calls[quoteCallId];
+    if (!call) throw new AppError('NOT_FOUND', 'Unknown call', 'Refresh the page');
+    if (!call.transcriptEvidenceId) throw new AppError('INVALID_TRANSITION', 'This call has no transcript yet', 'Wait for the call to end');
+    const transcript = new TextDecoder().decode(await this.cases.readEvidence(state, call.transcriptEvidenceId));
+    return this.ingestCallTranscript(caseId, actor, call.dealerId, transcript);
+  }
   /** Sends a verbal quote back to the dealer for written confirmation. Buyer-initiated. */
   async requestConfirmation(caseId: string, actor: Actor, dealerId: string): Promise<CaseState> {
     const state = await this.cases.get(caseId, actor);
@@ -610,7 +677,9 @@ export class ProcurementService {
       if (rate === null) { freightEstimateErrors[q.quoteId] = 'No transporter rate in your mandate; ask the dealer for freight'; return q; }
       if (!dealer.location || !state.buyer.location) { freightEstimateErrors[q.quoteId] = 'Dealer or shop location unknown; ask the dealer for freight'; return q; }
       try {
-        const f = estimateFreight(await this.x.maps.roadDistanceMeters(dealer.location, state.buyer.location), rate);
+        const est = estimateFreight(await this.x.maps.roadDistanceMeters(dealer.location, state.buyer.location), rate);
+        // Name both ends, so an approximate dealer position (from a city name) is visible next to the number.
+        const f = est.kind === 'estimated' ? { ...est, basis: `${est.basis}; from ${dealer.locationLabel ?? 'dealer position'} to ${state.buyer.locationLabel ?? 'your shop location'}`.slice(0, 500) } : est;
         if (f.kind === 'estimated') freightEstimates[q.quoteId] = { amountPaise: f.amountPaise, basis: f.basis };
         return { ...q, freight: f };
       } catch (e) {
@@ -637,6 +706,7 @@ export class ProcurementService {
     this.checkBudget(state);
     const req = this.requireRequirement(state);
     const r = await extractQuote(this.x.llm, text, linesForQuote(req), source, attachment);
+    logDropped(caseId, dealer.dealerId, source, r.dropped);
     const events: Ev[] = [this.usage('quote extraction', r)];
     if (r.value.isQuote) {
       const a = assembleQuote(r.value, { requirement: req, dealer, quoteId: this.cases.newId('q'), source, evidenceIds });
@@ -646,6 +716,7 @@ export class ProcurementService {
     } else if (r.value.upiId) {
       events.push({ type: 'payee.recorded', dealerId: dealer.dealerId, upiId: r.value.upiId.value, evidenceId: evidenceIds[evidenceIds.length - 1] });
     }
+    if (evidenceIds.length) events.push(...await this.dispatchLocationEvents(dealer, r.value, evidenceIds[evidenceIds.length - 1]));
     return this.cases.dispatch(caseId, actor, events);
   }
 
@@ -712,12 +783,17 @@ function dedupeResults(results: SearchResult[]): SearchResult[] {
   return results.filter((r) => (seen.has(r.url) ? false : (seen.add(r.url), true)));
 }
 
+/** Values removed by groundQuote: they become follow-up questions; logged without dealer text or numbers. */
+function logDropped(caseId: string, dealerId: string, source: string, dropped: readonly string[]): void {
+  if (dropped.length) console.info(JSON.stringify({ level: 'info', msg: 'unsupported quote values dropped', caseId, dealerId, source, dropped }));
+}
+
 function dealerEvidenceIds(state: CaseState, dealerId: string): string[] {
   return Object.values(state.evidence).filter((e) => e.dealerId === dealerId && e.kind === 'dealerMessage').map((e) => e.evidenceId);
 }
 
 export function linesForQuote(req: Requirement): LineForQuote[] {
-  return req.lines.map((l) => ({ lineId: l.lineId, itemName: l.itemName, quantity: l.quantity, specs: l.specs.map((s) => ({ key: s.key, label: s.label, value: s.value! })) }));
+  return req.lines.map((l) => ({ lineId: l.lineId, itemName: l.itemName, quantity: l.quantity, unit: l.unit, specs: l.specs.map((s) => ({ key: s.key, label: s.label, value: s.value! })) }));
 }
 
 /** RFQ template parameters: {{1}} buyer, {{2}} items with specs and quantities, {{3}} delivery city. */

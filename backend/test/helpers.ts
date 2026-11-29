@@ -49,7 +49,15 @@ export class FakeMaps implements Maps {
   constructor(public places: PlaceCandidate[] = [], public distance = 150_000) {}
   async searchDealers(): Promise<PlaceCandidate[]> { return this.places; }
   async roadDistanceMeters(): Promise<number> { return this.distance; }
-  async geocode(q: string): Promise<{ lat: number; lng: number; label: string } | null> { return /atlantis/i.test(q) ? null : { lat: 19.34, lng: 72.8, label: q }; }
+  /** Known city centres for tests; anything else (except "Atlantis") resolves to Vasai. */
+  static readonly CITIES: Record<string, { lat: number; lng: number }> = { pune: { lat: 18.52, lng: 73.86 }, bengaluru: { lat: 12.97, lng: 77.59 }, mumbai: { lat: 19.08, lng: 72.88 } };
+  geocodeQueries: string[] = [];
+  async geocode(q: string): Promise<{ lat: number; lng: number; label: string } | null> {
+    this.geocodeQueries.push(q);
+    if (/atlantis/i.test(q)) return null;
+    const city = Object.keys(FakeMaps.CITIES).find((c) => q.toLowerCase().includes(c));
+    return { ...(city ? FakeMaps.CITIES[city] : { lat: 19.34, lng: 72.8 }), label: q };
+  }
   async stateAt(): Promise<string | null> { return this.state; }
   state: string | null = 'Maharashtra';
 }

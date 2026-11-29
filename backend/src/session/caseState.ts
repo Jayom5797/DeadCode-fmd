@@ -356,6 +356,12 @@ export function applyEvent(prev: CaseState | null, caseId: string, at: string, a
       const { [ev.dealerId]: _gone, ...rest } = s.dealers;
       return { ...s, dealers: rest };
     }
+    case 'dealer.located': {
+      // Recorded by the system from the dealer's own words (call or message); evidence is linked.
+      const d = s.dealers[ev.dealerId];
+      if (!d) throw bad('Unknown dealer', { dealerId: ev.dealerId });
+      return { ...s, dealers: { ...s.dealers, [ev.dealerId]: { ...d, location: ev.location, locationLabel: ev.label } } };
+    }
 
     case 'mandate.set': {
       requireBuyer(actor, s, 'set the mandate');

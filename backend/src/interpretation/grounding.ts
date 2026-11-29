@@ -18,6 +18,23 @@ export function isGrounded(quote: string, source: string): boolean {
   return q.length > 0 && normalizeForMatch(source).includes(q);
 }
 
+/**
+ * Speaker labels for the person called. OmniDimension transcripts use "LLM:" (agent) and "User:" (dealer);
+ * the Twilio fallback writes "Agent:" and "Dealer:".
+ */
+const DEALER_LABEL = /^\s*(user|dealer)\s*:\s*/i;
+const ANY_LABEL = /^\s*[A-Za-z]{2,10}\s*:\s*/;
+
+/**
+ * The dealer's own words from a labelled call transcript, so a quote cannot be grounded in what our
+ * agent read out (e.g. the specification). Unlabelled text is returned unchanged.
+ */
+export function dealerSpeech(transcript: string): string {
+  const lines = transcript.split(/\r?\n/);
+  if (!lines.some((l) => DEALER_LABEL.test(l)) || !lines.some((l) => ANY_LABEL.test(l) && !DEALER_LABEL.test(l))) return transcript;
+  return lines.filter((l) => DEALER_LABEL.test(l)).map((l) => l.replace(DEALER_LABEL, '')).join('\n');
+}
+
 const DEVANAGARI_DIGITS = '०१२३४५६७८९';
 
 /** Digit runs in a text, with Devanagari digits converted and Indian/Western separators removed. */

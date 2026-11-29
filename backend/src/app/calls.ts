@@ -3,7 +3,7 @@ import { CallBrief, CallingProvider, CallLanguage, OmniWebhook, TwilioProvider, 
 import { AppError } from '../errors';
 import { ProcurementService } from './procurement';
 import { numberAppearsIn, numbersIn } from '../interpretation/grounding';
-import { buildCallBrief } from '../planning/callScript';
+import { buildCallBrief, deliveryLocationOf } from '../planning/callScript';
 import { CaseService } from '../session/caseService';
 import { CaseState, QuoteCall } from '../session/caseState';
 import { Actor, CallStatus, CaseEvent, ReportedQuote } from '../session/events';
@@ -82,7 +82,7 @@ export class QuoteCallService {
       { type: 'outreach.approved', dealerIds: [dealerId], channel: 'call' },
       { type: 'call.queued', quoteCallId, dealerId, provider: this.provider.name, language },
     ]);
-    const brief: CallBrief = buildCallBrief(state.requirement!, { caseId, quoteCallId, toE164: dealer.phoneE164, dealerName: dealer.name, buyerName: state.buyer.businessName, language });
+    const brief: CallBrief = buildCallBrief(state.requirement!, { caseId, quoteCallId, toE164: dealer.phoneE164, dealerName: dealer.name, buyerName: state.buyer.businessName, language, deliveryLocation: deliveryLocationOf(state.buyer) });
     try {
       const r = await this.provider.dispatch(brief);
       const ev = await this.cases.storeTextEvidence(caseId, 'outboundMessage', `AI quote call to ${dealer.name} (${r.provider}${r.account ? ` ${r.account}` : ''})`,
@@ -154,7 +154,7 @@ export class QuoteCallService {
   /** POST /api/webhooks/twilio/twiml: what Twilio says and asks once the dealer answers. */
   async twilioTwiml(twilioProvider: TwilioProvider, req: TwilioRequest): Promise<string> {
     const { state, quoteCallId, language } = await this.twilioRef(twilioProvider, req);
-    const brief = buildCallBrief(state.requirement!, { caseId: state.caseId, quoteCallId, toE164: '', dealerName: '', buyerName: state.buyer.businessName, language });
+    const brief = buildCallBrief(state.requirement!, { caseId: state.caseId, quoteCallId, toE164: '', dealerName: '', buyerName: state.buyer.businessName, language, deliveryLocation: deliveryLocationOf(state.buyer) });
     const gatherUrl = `${(await this.s.baseUrl()).replace(/\/$/, '')}/api/webhooks/twilio/gather?ref=${encodeURIComponent(req.query.ref ?? '')}`;
     return twilioCallTwiml(brief.disclosure, twilioQuestion(brief), language, gatherUrl);
   }
@@ -163,7 +163,7 @@ export class QuoteCallService {
   async twilioGather(twilioProvider: TwilioProvider, req: TwilioRequest): Promise<string> {
     const { state, quoteCallId, language } = await this.twilioRef(twilioProvider, req);
     const speech = (req.params.SpeechResult ?? '').trim();
-    const brief = buildCallBrief(state.requirement!, { caseId: state.caseId, quoteCallId, toE164: '', dealerName: '', buyerName: state.buyer.businessName, language });
+    const brief = buildCallBrief(state.requirement!, { caseId: state.caseId, quoteCallId, toE164: '', dealerName: '', buyerName: state.buyer.businessName, language, deliveryLocation: deliveryLocationOf(state.buyer) });
     const transcript = speech ? `Agent: ${brief.disclosure} ${twilioQuestion(brief)}\nDealer: ${speech}` : '';
     await this.finish(state.caseId, state, quoteCallId, speech ? 'in_progress' : 'no_answer', req.params.CallSid ?? null, transcript, { reason: speech ? null : 'Dealer did not answer the question' });
     return twilioThanksTwiml(language);

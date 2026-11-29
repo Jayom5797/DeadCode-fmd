@@ -1,9 +1,12 @@
+import { Requirement } from '@findmydeal/core';
 import { agreementHash, describePayment } from '../src/planning/agreement';
 import { estimateFreight } from '../src/planning/freight';
 import { nextNegotiationAction } from '../src/planning/negotiation';
 import { checkOtp, generateOtp, generateToken, OTP_MAX_FAILED_ATTEMPTS, otpHash, tokenHash } from '../src/planning/otp';
 import { advanceAmount, upiPaymentLink } from '../src/planning/upi';
 import { quantityFromAnswer } from '../src/validation/clarification';
+import { assembleQuote, claimsFromCall } from '../src/validation/quoteAssembly';
+import { deliveryLocationOf } from '../src/planning/callScript';
 
 const m = { targetPaise: 4500, walkAwayPaise: 5200 };
 
@@ -81,5 +84,38 @@ describe('quantity answers', () => {
     expect(() => quantityFromAnswer({ total: 1, perUsageUnit: 1 }, 100)).toThrow();
     expect(() => quantityFromAnswer({}, 100)).toThrow();
     expect(() => quantityFromAnswer({ perUsageUnit: 3 }, null)).toThrow();
+  });
+});
+
+describe('quote assembly: price unit', () => {
+  const requirement = Requirement.parse({
+    requirementId: 'r1', buyer: { businessName: 'Utsav', stateCode: '27' }, requiredWithinDays: null,
+    lines: [{ lineId: 'L1', itemName: 'ethernet wire', hsnCode: '8544', gstRateBp: 1800, quantity: 100, unit: 'pcs', specs: [{ key: 'category', label: 'Category', value: 'Cat6a', status: 'confirmed', sourceIds: ['e1'] }] }],
+  });
+  const dealer = { dealerId: 'd1', name: 'Utsav', city: 'Mumbai', stateCode: '27', phoneE164: '+919800000001', address: null, source: 'buyer' as const, sourceRef: null, location: null };
+  const x = (priceUnit: { value: 'pcs' | 'm'; quote: string } | null) => ({
+    isQuote: true,
+    lines: [{ lineId: 'L1', unitPriceRupees: 11, priceQuote: '11 rupees per meter', offeredSpecs: [], gstRatePercent: null, priceUnit }],
+    priceBasis: { value: 'exclusiveOfGst' as const, quote: 'GST separate' }, freight: null,
+    deliveryDays: { value: 3, quote: '3 din' }, payment: { advancePercent: 0, balanceDue: 'onDelivery' as const, netDays: null, quote: 'on delivery' },
+    upiId: null, gstin: null, dispatchFrom: null,
+  });
+  const ctx = { requirement, dealer, quoteId: 'q1', source: 'callTranscript' as const, evidenceIds: ['e9'] };
+  test('a price per metre for an order in pieces is not used, and the dealer is asked per piece', () => {
+    const a = assembleQuote(x({ value: 'm', quote: 'per meter' }), ctx);
+    expect(a.quote).toBeNull();
+    expect(a.missing).toContain('price per piece for ethernet wire (you quoted ₹11 per metre)');
+    expect(claimsFromCall(x({ value: 'm', quote: 'per meter' }), requirement, 'd1', 'e9', '2026-01-01T00:00:00Z', () => 'c1').map((c) => c.field)).toEqual(['deliveryDays', 'payment']);
+  });
+  test('a price in the ordered unit, or with no unit stated, is used', () => {
+    expect(assembleQuote(x({ value: 'pcs', quote: 'per piece' }), ctx).quote?.lines[0].unitPricePaise).toBe(1100);
+    expect(assembleQuote(x(null), ctx).quote?.lines[0].unitPricePaise).toBe(1100);
+  });
+});
+
+describe('call brief', () => {
+  test('delivery location is the typed area and city, else the city', () => {
+    expect(deliveryLocationOf({ city: 'Vasai', address: 'Navghar, Vasai East' })).toBe('Navghar, Vasai East, Vasai');
+    expect(deliveryLocationOf({ city: 'Vasai', address: null })).toBe('Vasai');
   });
 });

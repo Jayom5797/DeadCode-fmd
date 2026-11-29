@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { isGrounded, normalizeForMatch, numberAppearsIn, numbersIn } from './grounding';
+import { dealerSpeech, isGrounded, normalizeForMatch, numberAppearsIn, numbersIn } from './grounding';
 import { ContentPart, ExtractResult, StructuredLlm } from './llm';
 
 const COMMON_RULES = [
@@ -286,80 +286,125 @@ export function extractDocument(llm: StructuredLlm, part: ContentPart, kind: 'bi
 
 // ---------- Dealer quote (message, document or call transcript) ----------
 
-const Q = z.string().min(1).describe('Verbatim supporting words from the dealer text');
+const Q = z.string().describe('Verbatim supporting words from the dealer text');
 
+/**
+ * Shape only. Formats, ranges and evidence are checked by groundQuote, which drops a bad optional value
+ * instead of rejecting the whole extraction (strict formats here, e.g. a UPI pattern on an empty string,
+ * threw away good calls).
+ */
 export const QuoteExtraction = z.object({
   isQuote: z.boolean().describe('True if the text gives at least one price'),
   lines: z.array(z.object({
     lineId: z.string(),
-    unitPriceRupees: z.number().positive().nullable(),
+    unitPriceRupees: z.number().nullable().describe('Price exactly as the dealer said it, per the unit in priceUnit. Never multiply or convert.'),
     priceQuote: Q.nullable(),
-    offeredSpecs: z.array(z.object({ key: z.string(), value: z.string().min(1), quote: Q })),
-    gstRatePercent: z.object({ value: z.number().min(0).max(100), quote: Q }).nullable().default(null).describe('GST rate the dealer stated for this item, e.g. 18 for "18% GST"'),
+    priceUnit: z.object({ value: z.enum(['pcs', 'set', 'kg', 'm', 'box', 'other']), quote: Q }).nullable().default(null)
+      .describe('Unit the dealer priced in: "per meter" = m, "per piece"/"nag" = pcs, "per kg" = kg; null if not said'),
+    offeredSpecs: z.array(z.object({ key: z.string(), value: z.string(), quote: Q })),
+    gstRatePercent: z.object({ value: z.number(), quote: Q }).nullable().default(null).describe('GST rate the dealer stated for this item, e.g. 18 for "18% GST"'),
   })),
   priceBasis: z.object({ value: z.enum(['exclusiveOfGst', 'inclusiveOfGst']), quote: Q }).nullable(),
-  freight: z.object({ kind: z.enum(['included', 'charged']), amountRupees: z.number().nonnegative().nullable(), quote: Q }).nullable(),
-  deliveryDays: z.object({ value: z.number().int().positive(), quote: Q }).nullable(),
+  freight: z.object({ kind: z.enum(['included', 'charged']), amountRupees: z.number().nullable(), quote: Q }).nullable(),
+  deliveryDays: z.object({ value: z.number(), quote: Q }).nullable(),
   payment: z.object({
-    advancePercent: z.number().int().min(0).max(100),
+    advancePercent: z.number(),
     balanceDue: z.enum(['onDelivery', 'beforeDispatch', 'netDays', 'notApplicable']),
-    netDays: z.number().int().positive().nullable(),
+    netDays: z.number().nullable(),
     quote: Q,
   }).nullable(),
-  upiId: z.object({ value: z.string().regex(/^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z]{2,64}$/), quote: Q }).nullable(),
-  gstin: z.object({ value: z.string().regex(/^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/), quote: Q }).nullable(),
+  upiId: z.object({ value: z.string(), quote: Q }).nullable(),
+  gstin: z.object({ value: z.string(), quote: Q }).nullable(),
+  dispatchFrom: z.object({ place: z.string().describe('Place name, e.g. "Mulund, Mumbai"'), quote: Q }).nullable().default(null)
+    .describe('Where the dealer said the goods are dispatched from, or where their shop is'),
 });
 export type QuoteExtraction = z.infer<typeof QuoteExtraction>;
 
-export function verifyQuote(text: string, lineIds: readonly string[]) {
-  return (q: QuoteExtraction): string[] => {
-    const p: string[] = [];
-    const g = (quote: string | null | undefined, path: string): void => { if (quote && !isGrounded(quote, text)) p.push(`${path}.quote is not verbatim from the dealer text`); };
-    const n = (value: number | null | undefined, quote: string | null | undefined, path: string): void => {
-      if (value !== null && value !== undefined && (!quote || !numberAppearsIn(value, quote))) p.push(`${path} value ${value} does not appear in its quote`);
-    };
-    q.lines.forEach((l, i) => {
-      if (!lineIds.includes(l.lineId)) p.push(`lines.${i}.lineId ${l.lineId} is unknown`);
-      if ((l.unitPriceRupees === null) !== (l.priceQuote === null)) p.push(`lines.${i}: price and priceQuote must both be set or both null`);
-      g(l.priceQuote, `lines.${i}.price`);
-      n(l.unitPriceRupees, l.priceQuote, `lines.${i}.unitPriceRupees`);
-      l.offeredSpecs.forEach((s, j) => g(s.quote, `lines.${i}.offeredSpecs.${j}`));
-      g(l.gstRatePercent?.quote, `lines.${i}.gstRatePercent`);
-      n(l.gstRatePercent?.value, l.gstRatePercent?.quote, `lines.${i}.gstRatePercent.value`);
-    });
-    g(q.priceBasis?.quote, 'priceBasis');
-    g(q.freight?.quote, 'freight');
-    if (q.freight?.kind === 'charged' && q.freight.amountRupees === null) p.push('freight charged needs amountRupees');
-    if (q.freight?.kind === 'charged') n(q.freight.amountRupees, q.freight.quote, 'freight.amountRupees');
-    g(q.deliveryDays?.quote, 'deliveryDays');
-    n(q.deliveryDays?.value, q.deliveryDays?.quote, 'deliveryDays.value');
-    g(q.payment?.quote, 'payment');
-    if (q.payment && q.payment.advancePercent > 0) n(q.payment.advancePercent, q.payment.quote, 'payment.advancePercent');
-    g(q.upiId?.quote, 'upiId');
-    if (q.upiId && !isGrounded(q.upiId.value, q.upiId.quote)) p.push('upiId.value must appear in its quote');
-    g(q.gstin?.quote, 'gstin');
-    return p;
+const UPI_ID = /^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z]{2,64}$/;
+const GSTIN = /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
+const wholeIn = (n: number, min: number, max: number): boolean => Number.isInteger(n) && n >= min && n <= max;
+
+/**
+ * Keeps each extracted value only if it is backed by the dealer text (verbatim quote, numbers inside the
+ * quote) and well-formed, and drops the rest, as groundResearch does for specs. A dropped value is never
+ * guessed: it becomes missing, so the comparison shows it as unknown and the follow-up asks the dealer.
+ * Rejecting the whole extraction for one unsupported optional field (an invented "GST 0%") lost good calls.
+ * `dropped` names what was removed, for the log; it never contains dealer text or numbers.
+ */
+export function groundQuote(q: QuoteExtraction, text: string): { value: QuoteExtraction; dropped: string[] } {
+  const dropped: string[] = [];
+  const quoted = (quote: string | null | undefined): boolean => !!quote && isGrounded(quote, text);
+  const has = (value: number, quote: string): boolean => numberAppearsIn(value, quote);
+  const keep = <T>(field: string, v: T | null, ok: (x: T) => boolean): T | null => {
+    if (v === null || ok(v)) return v;
+    dropped.push(field);
+    return null;
   };
+  const lines = q.lines.map((l) => {
+    const p = l.unitPriceRupees;
+    const priceOk = p !== null && p > 0 && l.priceQuote !== null && quoted(l.priceQuote) && has(p, l.priceQuote);
+    if ((p !== null || l.priceQuote) && !priceOk) dropped.push(`${l.lineId} price`);
+    const specs = l.offeredSpecs.filter((s) => s.value.trim() && quoted(s.quote));
+    if (specs.length < l.offeredSpecs.length) dropped.push(`${l.lineId} ${l.offeredSpecs.length - specs.length} spec value(s)`);
+    return {
+      ...l,
+      unitPriceRupees: priceOk ? p : null,
+      priceQuote: priceOk ? l.priceQuote : null,
+      priceUnit: priceOk ? keep(`${l.lineId} price unit`, l.priceUnit, (u) => quoted(u.quote)) : null,
+      offeredSpecs: specs,
+      gstRatePercent: keep(`${l.lineId} GST rate`, l.gstRatePercent, (r) => r.value >= 0 && r.value <= 100 && quoted(r.quote) && has(r.value, r.quote)),
+    };
+  });
+  const value: QuoteExtraction = {
+    ...q,
+    lines,
+    priceBasis: keep('GST included or extra', q.priceBasis, (b) => quoted(b.quote)),
+    freight: keep('transport charges', q.freight, (f) => quoted(f.quote) && (f.kind === 'included' || (f.amountRupees !== null && f.amountRupees >= 0 && has(f.amountRupees, f.quote)))),
+    deliveryDays: keep('delivery days', q.deliveryDays, (d) => wholeIn(d.value, 1, 3650) && quoted(d.quote) && has(d.value, d.quote)),
+    payment: keep('payment terms', q.payment, (p) => wholeIn(p.advancePercent, 0, 100) && quoted(p.quote) && (p.advancePercent === 0 || has(p.advancePercent, p.quote))
+      && (p.balanceDue === 'netDays' ? p.netDays !== null && wholeIn(p.netDays, 1, 365) && has(p.netDays, p.quote) : true)),
+    upiId: keep('UPI ID', q.upiId, (u) => UPI_ID.test(u.value) && quoted(u.quote) && isGrounded(u.value, u.quote)),
+    gstin: keep('GSTIN', q.gstin, (g) => GSTIN.test(g.value) && quoted(g.quote)),
+    // The place may be transliterated ("Mulund" for "मुलुंड"); the dealer's verbatim words are kept with it and shown.
+    dispatchFrom: keep('dispatch place', q.dispatchFrom, (d) => !!d.place.trim() && quoted(d.quote)),
+  };
+  if (value.payment && value.payment.balanceDue !== 'netDays') value.payment = { ...value.payment, netDays: null };
+  // isQuote stays as extracted: a quote whose price was dropped still yields a "price for ..." follow-up.
+  return { value, dropped };
 }
 
-export interface LineForQuote { readonly lineId: string; readonly itemName: string; readonly quantity: number; readonly specs: readonly { key: string; label: string; value: string }[] }
+export interface LineForQuote { readonly lineId: string; readonly itemName: string; readonly quantity: number; readonly unit?: string; readonly specs: readonly { key: string; label: string; value: string }[] }
 
-export function extractQuote(
+export async function extractQuote(
   llm: StructuredLlm, text: string, lines: readonly LineForQuote[], source: 'whatsappText' | 'writtenDocument' | 'callTranscript', attachment?: ContentPart,
-): Promise<ExtractResult<QuoteExtraction>> {
-  const req = lines.map((l) => `lineId ${l.lineId}: ${l.quantity} x ${l.itemName}; specs ${l.specs.map((s) => `${s.key}=${s.value}`).join(', ')}`).join('\n');
+): Promise<ExtractResult<QuoteExtraction> & { dropped: string[] }> {
+  const req = lines.map((l) => `lineId ${l.lineId}: ${l.quantity}${l.unit ? ` ${l.unit}` : ''} x ${l.itemName}; specs ${l.specs.map((s) => `${s.key}=${s.value}`).join(', ')}`).join('\n');
   const label = source === 'callTranscript' ? 'Phone call transcript (dealer and agent)' : source === 'writtenDocument' ? 'Text of the dealer\'s written quotation' : 'Dealer WhatsApp message';
-  return llm.extract({
+  const lineIds = lines.map((l) => l.lineId);
+  // Calls are grounded in the dealer's own lines, so values our agent read out cannot become the dealer's offer.
+  const groundIn = source === 'callTranscript' ? dealerSpeech(text) : text;
+  const r = await llm.extract({
     purpose: source === 'callTranscript' ? 'call extraction' : 'quote extraction',
     schema: QuoteExtraction,
     toolName: 'record_dealer_quote',
     toolDescription: 'Record exactly what the dealer offered',
-    system: `${COMMON_RULES}\nRecord only what the DEALER stated or agreed to. For a call, ignore prices the agent proposed unless the dealer accepted them in their own words. If the dealer gave more than one price for an item (for example a first price, then a best price when asked), record the last price the dealer offered and quote those words. offeredSpecs: only spec values the dealer stated, using the given keys. GST: "extra", "+GST" means exclusiveOfGst; "incl. GST" means inclusiveOfGst.`,
+    system: [
+      COMMON_RULES,
+      'Record only what the DEALER stated or agreed to. In a call transcript, "User:" or "Dealer:" lines are the dealer; "LLM:" or "Agent:" lines are our assistant. Every quote must be copied from the dealer\'s own lines.',
+      'For a call, ignore prices the agent proposed unless the dealer accepted them in their own words. If the dealer gave more than one price for an item (for example a first price, then a best price when asked), record the last price the dealer offered and quote those words.',
+      'Record the price exactly as said, in the unit the dealer used (priceUnit). Never multiply, divide or convert prices or units, even when the requirement uses another unit.',
+      'offeredSpecs: only spec values the dealer said in their own words, using the given keys. Do not copy specifications our assistant read out.',
+      'GST: "extra", "+GST", "separate" means exclusiveOfGst; "incl. GST" means inclusiveOfGst. gstRatePercent only when the dealer said a number ("18%"); "standard rate" is null.',
+      'dispatchFrom: the place the dealer said they dispatch from or where their shop is, if stated.',
+    ].join('\n'),
     content: [...(attachment ? [attachment] : []), { text: `Our requirement:\n${req}\n\n${label}:\n"""${text}"""` }],
     maxTokens: 2000,
     vision: !!attachment,
-    verify: verifyQuote(text, lines.map((l) => l.lineId)),
+    // Only confused output (unknown line ids) is retried; unsupported values are dropped by groundQuote below.
+    verify: (q) => q.lines.flatMap((l, i) => (lineIds.includes(l.lineId) ? [] : [`lines.${i}.lineId ${l.lineId} is unknown`])),
   });
+  const g = groundQuote(r.value, groundIn);
+  return { ...r, value: g.value, dropped: g.dropped };
 }
 
 // ---------- Short spoken/written replies (explanation layer helper) ----------

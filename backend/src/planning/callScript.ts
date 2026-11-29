@@ -9,6 +9,11 @@ export function callDisclosure(buyerName: string, language: 'hi' | 'mr' | 'en'):
   return `Hello, I am an AI assistant from FindMyDeal calling on behalf of ${name} for a price quotation. This call is recorded. Do you have two minutes?`;
 }
 
+/** Delivery place told to dealers on calls: the buyer's typed area, else the city, with the state. */
+export function deliveryLocationOf(buyer: { city: string; address?: string | null }): string {
+  return (buyer.address ? `${buyer.address}, ${buyer.city}` : buyer.city).slice(0, 200);
+}
+
 /** What the agent must always ask for, so a call yields a complete quote. */
 export const CALL_ASK_FOR = ['price per unit for each item', 'whether GST is extra or included', 'transport charges to the buyer', 'delivery time in days', 'payment terms', 'UPI ID for the advance'] as const;
 
@@ -17,7 +22,7 @@ export const CALL_ASK_FOR = ['price per unit for each item', 'whether GST is ext
  * the buyer's target and walk-away prices stay in FindMyDeal (negotiation is by written counter-offer).
  */
 export function buildCallBrief(
-  req: Requirement, p: { caseId: string; quoteCallId: string; toE164: string; dealerName: string; buyerName: string; language: CallLanguage },
+  req: Requirement, p: { caseId: string; quoteCallId: string; toE164: string; dealerName: string; buyerName: string; language: CallLanguage; deliveryLocation: string },
 ): CallBrief {
   return {
     ...p,

@@ -20,6 +20,7 @@ const brief: CallBrief = {
   itemName: 'door hinge',
   quantity: '300 pcs door hinge',
   specifications: 'door hinge: Size 100 mm',
+  deliveryLocation: 'Bhosari, Pune',
 };
 const res = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
 
@@ -37,12 +38,12 @@ describe('OmniDimension provider', () => {
       agent_id: 11,
       to_number: '+919800000002',
       from_number_id: 23,
-      call_context: { dealer_name: 'Naroda', item_name: 'door hinge', quantity: '300 pcs door hinge', specifications: 'door hinge: Size 100 mm' },
+      call_context: { dealer_name: 'Naroda', item_name: 'door hinge', quantity: '300 pcs door hinge', specifications: 'door hinge: Size 100 mm', delivery_location: 'Bhosari, Pune' },
       metadata: { case_id: 'case_1', quote_call_id: 'call_1', account: 'a1' },
-      __languages: ['Hindi', 'English'],
+      __languages: ['Hindi', 'Marathi', 'English'],
       __post_call_actions: { webhook: { enabled: true, url: 'https://app/api/webhooks/omnidimension?token=t', include: ['summary', 'extracted_variables', 'fullConversation'] } },
     });
-    expect(body.__post_call_actions.webhook.extracted_variables.map((v: { key: string }) => v.key)).toEqual(expect.arrayContaining(['is_available', 'unit_price', 'moq', 'delivery_days']));
+    expect(body.__post_call_actions.webhook.extracted_variables.map((v: { key: string }) => v.key)).toEqual(expect.arrayContaining(['is_available', 'unit_price', 'first_price', 'moq', 'delivery_days', 'dispatch_from']));
     expect(JSON.stringify(body)).not.toMatch(/walk|target/i);
   });
 

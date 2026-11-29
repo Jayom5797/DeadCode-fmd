@@ -15,7 +15,7 @@ const HANDLE_GUIDE = { url: 'https://hardware-guide.example.in/door-handles', ti
 const A_MSG = 'Namaste. Hinge 100mm ball bearing butt Rs 58 per piece, D handle SS 304 300mm Rs 142. GST extra. Transport 2200. Delivery 3 days. Payment 30% advance, balance on delivery.';
 const B_MSG1 = 'Hinge Rs 48, handle Rs 122, GST extra.';
 const B_MSG2 = 'Transport 3400. Delivery 5 days. 50% advance, balance before dispatch. UPI: naroda@okaxis. Hinges are 100 mm ball bearing butt, mild steel zinc plated. Handles SS 304 D type 300 mm.';
-const B_CALL = 'Agent: Namaste, FindMyDeal AI calling for Jadhav Welding Works, this call is recorded. Dealer: haan ji. Agent: hinge aur handle ka rate? Dealer: 48 aur 122 final hai. Delivery 3 din mein ho jayega. Transport 3400 lagega.';
+const B_CALL = 'Agent: Namaste, FindMyDeal AI calling for Jadhav Welding Works, this call is recorded. Dealer: haan ji. Agent: hinge aur handle ka rate? Dealer: 48 aur 122 final hai. Delivery 3 din mein ho jayega. Transport 3400 lagega. Maal Naroda, Ahmedabad se aayega.';
 const C_MSG = 'Hinge 90 mm ball bearing butt Rs 45, handle SS 202 D type 300 mm Rs 114. GST extra. Freight 3800. Delivery 7 days. 100% advance.';
 
 const spec = (key: string, value: string, quote: string) => ({ key, value, quote });
@@ -109,6 +109,7 @@ function scripted() {
       payment: null,
       upiId: null,
       gstin: null,
+      dispatchFrom: { place: 'Naroda, Ahmedabad', quote: 'Maal Naroda, Ahmedabad se aayega' },
     }],
   };
 }
@@ -171,6 +172,8 @@ describe('end-to-end procurement (100 safety doors)', () => {
     s = await svc.addDealer(id, buyer, { name: 'Rajkot Steel Fittings', city: 'Rajkot', stateCode: '24', phoneE164: '+919800000003', address: null, source: 'buyer', sourceRef: null, location: null });
     await expect(svc.addDealer(id, buyer, { name: 'Dup', city: 'Pune', stateCode: '27', phoneE164: '+919800000002', address: null, source: 'buyer', sourceRef: null, location: null })).rejects.toThrow(/already added/);
     const [, dB, dC] = Object.keys(s.dealers);
+    expect(s.dealers[dC].location).not.toBeNull();
+    expect(s.dealers[dC].locationLabel).toBe('Rajkot, India (approximate, from the city name)');
 
     // Phase 3: outreach needs a mandate first
     await expect(svc.approveOutreach(id, buyer, [dA])).rejects.toThrow(/walk-away/);
@@ -190,6 +193,7 @@ describe('end-to-end procurement (100 safety doors)', () => {
     // Phase 4: call claims, then the written quote
     s = await svc.ingestCallTranscript(id, buyer, dB, B_CALL);
     expect(s.claims.map((c) => c.field)).toEqual(['unitPrice', 'unitPrice', 'deliveryDays', 'freight']);
+    expect(s.dealers[dB].locationLabel).toBe('Naroda, Ahmedabad, India (approximate; Naroda Metal Fittings said: "Maal Naroda, Ahmedabad se aayega")');
     s = await svc.ingestDealerMessage(id, buyer, dB, B_MSG2);
     expect(s.payees[dB].upiId).toBe('naroda@okaxis');
     expect(s.followups[dB]).toBeUndefined();
@@ -361,3 +365,24 @@ async function readyCase(h: ReturnType<typeof harness>): Promise<string> {
   await svc.confirmRequirement(id, buyer, null);
   return id;
 }
+
+describe('shop location checks', () => {
+  const mumbai: BuyerProfile = { businessName: 'Utsav', stateCode: '27', city: 'Mumbai', location: { lat: 12.92, lng: 77.67 } };
+  test('rejects a device location in another state', async () => {
+    const maps = new FakeMaps(); maps.state = 'Karnataka';
+    await expect(harness({}, { maps }).svc.open(buyer, mumbai)).rejects.toThrow('The shop location is in Karnataka, not in the state you chose');
+  });
+  test('rejects a device location far from the typed city', async () => {
+    await expect(harness({}).svc.open(buyer, mumbai)).rejects.toThrow(/The shop location is \d+ km from Mumbai/);
+  });
+  test('accepts a location in the city, and a case without one', async () => {
+    const h = harness({});
+    await expect(h.svc.open(buyer, { ...mumbai, location: { lat: 19.1, lng: 72.9 }, locationLabel: 'Andheri, Mumbai' })).resolves.toMatchObject({ buyer: { locationLabel: 'Andheri, Mumbai' } });
+    await expect(h.svc.open(buyer, { ...mumbai, location: null })).resolves.toBeTruthy();
+  });
+  test('finds a typed address on the map, or says it was not found', async () => {
+    const h = harness({});
+    await expect(h.svc.findPlace('Navghar, Vasai East')).resolves.toMatchObject({ label: 'Navghar, Vasai East' });
+    await expect(h.svc.findPlace('Atlantis')).rejects.toThrow(/Could not find "Atlantis"/);
+  });
+});

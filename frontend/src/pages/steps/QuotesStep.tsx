@@ -164,9 +164,12 @@ function DealerCard({ dealer, view, caseId, reload, editable }: { dealer: CaseDe
                   <td className={s.small}>{c.reported ? (
                     <>
                       {c.reported.isAvailable !== null && <div>Available: {c.reported.isAvailable ? 'yes' : 'no'}</div>}
-                      {c.reported.unitPricePaise !== null && <div>Price: {inr(c.reported.unitPricePaise)}/unit</div>}
+                      {c.reported.raw.unit_price ? <div>Price: {c.reported.raw.unit_price}</div> : c.reported.unitPricePaise !== null && <div>Price: {inr(c.reported.unitPricePaise)}</div>}
+                      {c.reported.raw.first_price && c.reported.raw.first_price !== c.reported.raw.unit_price && <div>First price: {c.reported.raw.first_price}</div>}
                       {c.reported.moq !== null && <div>Min. order: {c.reported.moq}</div>}
                       {c.reported.deliveryDays !== null && <div>Delivery: {c.reported.deliveryDays} days</div>}
+                      {c.reported.raw.transport && <div>Transport: {c.reported.raw.transport}</div>}
+                      {c.reported.raw.dispatch_from && <div>Dispatch from: {c.reported.raw.dispatch_from}</div>}
                       <div className={s.muted}>Unverified until the dealer confirms in writing.</div>
                     </>
                   ) : '—'}</td>
@@ -174,6 +177,10 @@ function DealerCard({ dealer, view, caseId, reload, editable }: { dealer: CaseDe
                     {c.transcriptEvidenceId && <EvidenceButton caseId={caseId} evidenceId={c.transcriptEvidenceId} label="Transcript" />}
                     {c.recordingUrl && <a className={s.evBtn} href={c.recordingUrl} target="_blank" rel="noreferrer noopener">Recording</a>}
                     {c.payloadEvidenceIds.map((id) => <EvidenceButton key={id} caseId={caseId} evidenceId={id} label="Raw" />)}
+                    {editable && c.transcriptEvidenceId && TERMINAL.includes(c.status) && (
+                      <div><button className={`${s.btn} ${s.sec} ${s.sm}`} style={{ marginTop: 4 }} disabled={act.busy} title="Read the saved transcript again to build the quote; the dealer is not called again"
+                        onClick={() => void act.run(() => api.post(`/cases/${caseId}/calls/${c.quoteCallId}/reread`))}>{act.busy ? 'Reading…' : 'Re-read call'}</button></div>
+                    )}
                   </td>
                 </tr>
               ))}

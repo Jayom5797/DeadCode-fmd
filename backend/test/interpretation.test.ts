@@ -1,7 +1,7 @@
 import { ConverseCommand } from '@aws-sdk/client-bedrock-runtime';
 import { z } from 'zod';
-import { countsFor, groundHsn, groundResearch, numbersNotInFacts, specKeyFor, verifyDocument, verifyQuote } from '../src/interpretation/extractors';
-import { isGrounded, numberAppearsIn, numbersIn } from '../src/interpretation/grounding';
+import { countsFor, groundHsn, groundQuote, groundResearch, numbersNotInFacts, QuoteExtraction, specKeyFor, verifyDocument } from '../src/interpretation/extractors';
+import { dealerSpeech, isGrounded, numberAppearsIn, numbersIn } from '../src/interpretation/grounding';
 import { BedrockStructuredLlm } from '../src/interpretation/llm';
 
 describe('grounding', () => {
@@ -87,35 +87,60 @@ describe('research grounding', () => {
   });
 });
 
-describe('quote verification', () => {
+describe('quote grounding', () => {
   const text = 'Hinge Rs 48. GST extra. Delivery 5 days. 50% advance. UPI shop@okaxis';
-  const base = {
+  type Line = QuoteExtraction['lines'][number];
+  const line: Line = { lineId: 'L1', unitPriceRupees: 48, priceQuote: 'Hinge Rs 48', offeredSpecs: [], gstRatePercent: null, priceUnit: null };
+  const base: QuoteExtraction = {
     isQuote: true,
-    lines: [{ lineId: 'L1', unitPriceRupees: 48, priceQuote: 'Hinge Rs 48', offeredSpecs: [], gstRatePercent: null as { value: number; quote: string } | null }],
-    priceBasis: { value: 'exclusiveOfGst' as const, quote: 'GST extra' } as { value: 'exclusiveOfGst'; quote: string } | null,
+    lines: [line],
+    priceBasis: { value: 'exclusiveOfGst', quote: 'GST extra' },
     freight: null,
     deliveryDays: { value: 5, quote: 'Delivery 5 days' },
-    payment: { advancePercent: 50, balanceDue: 'onDelivery' as const, netDays: null, quote: '50% advance' },
+    payment: { advancePercent: 50, balanceDue: 'onDelivery', netDays: null, quote: '50% advance' },
     upiId: { value: 'shop@okaxis', quote: 'UPI shop@okaxis' },
     gstin: null,
+    dispatchFrom: null,
   };
-  const v = verifyQuote(text, ['L1']);
-  test('accepts a grounded quote', () => expect(v(base)).toEqual([]));
-  test('dealer GST rate must appear in its quote', () => {
+  const g = (q: QuoteExtraction, t = text) => groundQuote(q, t);
+  test('keeps a fully grounded quote unchanged', () => expect(g(base)).toEqual({ value: base, dropped: [] }));
+  test('dealer GST rate is kept only when its number is in the quote', () => {
     const t2 = 'Hinge Rs 48. GST 18%. Delivery 5 days. 50% advance. UPI shop@okaxis';
-    const v2 = verifyQuote(t2, ['L1']);
-    expect(v2({ ...base, priceBasis: null, lines: [{ ...base.lines[0], gstRatePercent: { value: 18, quote: 'GST 18%' } }] })).toEqual([]);
-    expect(v2({ ...base, priceBasis: null, lines: [{ ...base.lines[0], gstRatePercent: { value: 12, quote: 'GST 18%' } }] })).toEqual(['lines.0.gstRatePercent.value value 12 does not appear in its quote']);
+    expect(g({ ...base, lines: [{ ...line, gstRatePercent: { value: 18, quote: 'GST 18%' } }] }, t2).value.lines[0].gstRatePercent).toEqual({ value: 18, quote: 'GST 18%' });
+    const r = g({ ...base, priceBasis: null, lines: [{ ...line, gstRatePercent: { value: 0, quote: 'GST 18%' } }] }, t2);
+    expect(r.value.lines[0].gstRatePercent).toBeNull();
+    expect(r.dropped).toEqual(['L1 GST rate']);
   });
-  test('rejects numbers not in their quote, unknown lines and invented text', () => {
-    expect(v({ ...base, lines: [{ ...base.lines[0], unitPriceRupees: 45 }] })).toEqual(['lines.0.unitPriceRupees value 45 does not appear in its quote']);
-    expect(v({ ...base, lines: [{ ...base.lines[0], lineId: 'L9' }] })).toEqual(['lines.0.lineId L9 is unknown']);
-    expect(v({ ...base, deliveryDays: { value: 3, quote: 'Delivery 3 days' } })).toEqual(['deliveryDays.quote is not verbatim from the dealer text']);
-    expect(v({ ...base, deliveryDays: { value: 3, quote: 'Delivery 5 days' } })).toEqual(['deliveryDays.value value 3 does not appear in its quote']);
-    expect(v({ ...base, freight: { kind: 'charged', amountRupees: null, quote: 'GST extra' } })).toEqual(['freight charged needs amountRupees']);
-    expect(v({ ...base, lines: [{ ...base.lines[0], priceQuote: null }] })).toContain('lines.0: price and priceQuote must both be set or both null');
-    expect(v({ ...base, upiId: { value: 'other@okaxis', quote: 'UPI shop@okaxis' } })).toEqual(['upiId.value must appear in its quote']);
+  test('drops numbers not in their quote and invented text, and keeps the rest', () => {
+    const r = g({ ...base, lines: [{ ...line, unitPriceRupees: 45 }], deliveryDays: { value: 3, quote: 'Delivery 3 days' } });
+    expect(r.value.lines[0]).toMatchObject({ unitPriceRupees: null, priceQuote: null });
+    expect(r.value.deliveryDays).toBeNull();
+    expect(r.value.payment).toEqual(base.payment);
+    expect(r.dropped).toEqual(['L1 price', 'delivery days']);
+    expect(g({ ...base, freight: { kind: 'charged', amountRupees: null, quote: 'GST extra' } }).dropped).toEqual(['transport charges']);
+    expect(g({ ...base, upiId: { value: 'other@okaxis', quote: 'UPI shop@okaxis' } }).dropped).toEqual(['UPI ID']);
   });
+  test('drops malformed values instead of rejecting the extraction', () => {
+    const r = g({ ...base, upiId: { value: '', quote: '' }, gstin: { value: 'not a gstin', quote: 'GST extra' }, payment: { ...base.payment!, netDays: 0 }, deliveryDays: { value: 0, quote: 'Delivery 5 days' } });
+    expect(r.value).toMatchObject({ upiId: null, gstin: null, deliveryDays: null, payment: { ...base.payment, netDays: null } });
+    expect(r.dropped).toEqual(['delivery days', 'UPI ID', 'GSTIN']);
+  });
+  test('call quotes are grounded only in the dealer\'s lines, not what our agent read out', () => {
+    const call = 'LLM: Do you have 100 pcs, Category Cat6a, Gauge 23 AWG?\nUser: Haan available. 11 rupees per meter.\nUser: Dispatch from मुलुंड, मुंबई.';
+    const dealerOnly = dealerSpeech(call);
+    expect(dealerOnly).toBe('Haan available. 11 rupees per meter.\nDispatch from मुलुंड, मुंबई.');
+    const l = { ...line, unitPriceRupees: 11, priceQuote: '11 rupees per meter', priceUnit: { value: 'm' as const, quote: 'per meter' }, offeredSpecs: [{ key: 'category', value: 'Cat6a', quote: 'Category Cat6a' }] };
+    const r = g({ ...base, priceBasis: null, deliveryDays: null, payment: null, upiId: null, lines: [l], dispatchFrom: { place: 'Mulund, Mumbai', quote: 'Dispatch from मुलुंड, मुंबई' } }, dealerOnly);
+    expect(r.value.lines[0]).toMatchObject({ unitPriceRupees: 11, priceUnit: { value: 'm' }, offeredSpecs: [] });
+    expect(r.value.dispatchFrom).toEqual({ place: 'Mulund, Mumbai', quote: 'Dispatch from मुलुंड, मुंबई' });
+    expect(r.dropped).toEqual(['L1 1 spec value(s)']);
+  });
+  test('dealerSpeech keeps unlabelled text unchanged', () => {
+    expect(dealerSpeech('Hinge Rs 48. GST extra.')).toBe('Hinge Rs 48. GST extra.');
+    expect(dealerSpeech('Agent: hello\nDealer: Rs 45')).toBe('Rs 45');
+  });
+});
+describe('document extraction', () => {
   test('document keys must be in the checklist', () => {
     const vd = verifyDocument([{ lineId: 'L1', itemName: 'hinge', specs: [{ key: 'size', label: 'Size', options: [] }] }]);
     expect(vd({ lines: [{ lineId: 'L1', values: [{ key: 'size', value: '4 in', observation: 'bill' }, { key: 'colour', value: 'red', observation: 'x' }] }, { lineId: 'L2', values: [] }], notes: [] }))

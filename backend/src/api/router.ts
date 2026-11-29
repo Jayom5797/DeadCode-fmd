@@ -41,6 +41,8 @@ export function createRouter(svc: ProcurementService, cases: CaseService, intern
 
   // Case
   add('POST', '/cases', ({ actor, body }) => svc.open(actor, parse(BuyerProfile, body)));
+  // Buyer-only (JWT): finds the shop or delivery address on OpenStreetMap for the buyer to confirm.
+  add('POST', '/places/find', ({ body }) => svc.findPlace(parse(z.object({ query: z.string().trim().min(3).max(200) }), body).query));
   add('GET', '/cases', ({ actor }) => cases.list(buyerId(actor)));
   add('GET', '/cases/{caseId}', ({ actor, params }) => svc.view(params.caseId, actor));
   add('GET', '/cases/{caseId}/ledger', async ({ actor, params }) => {
@@ -124,6 +126,7 @@ export function createRouter(svc: ProcurementService, cases: CaseService, intern
   add('POST', '/cases/{caseId}/dealers/{dealerId}/followup', ({ actor, params }) => svc.sendFollowup(params.caseId, actor, params.dealerId));
 
   // Phase 4
+  add('POST', '/cases/{caseId}/calls/{quoteCallId}/reread', ({ actor, params }) => svc.rereadCall(params.caseId, actor, params.quoteCallId));
   add('POST', '/cases/{caseId}/dealers/{dealerId}/calls', ({ actor, params, body }) =>
     svc.ingestCallTranscript(params.caseId, actor, params.dealerId, parse(z.object({ transcript: z.string().min(20).max(20000) }), body).transcript));
   // Outbound quote calls (docs/CALLING_SETUP.md)
