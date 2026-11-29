@@ -17,6 +17,10 @@ export interface PlaceCandidate {
   /** What the shop is tagged as on the map, e.g. "hardware". */
   readonly kind: string;
   readonly distanceKm: number | null;
+  /** Where the candidate came from; mapsUri is the map entry or, for web results, the source page. */
+  readonly source?: 'openStreetMap' | 'directory' | 'webSearch';
+  /** Merchant directory: how the merchant prefers to be contacted. */
+  readonly channel?: 'whatsapp' | 'call' | null;
 }
 
 /** Map port: dealer discovery, place lookup and road distance. */

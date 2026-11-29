@@ -175,6 +175,12 @@ describe('session manager', () => {
     expect(sockets[0].sendMessage.mock.calls.map((c) => Object.keys(c[1] as object)[0])).toEqual(['text', 'document', 'image']);
     expect((sockets[0].sendMessage.mock.calls[1][1] as { mimetype: string }).mimetype).toBe('application/pdf');
     await expect(manager.send(TENANT, '+919999999999', { kind: 'text', text: 'x' })).rejects.toThrow(/not on WhatsApp/);
+    expect(await manager.check(TENANT, ['+919800000002', '+919999999999'])).toEqual([{ e164: '+919800000002', onWhatsApp: true }, { e164: '+919999999999', onWhatsApp: false }]);
+    expect(sockets[0].sendMessage.mock.calls).toHaveLength(3);
+  });
+  test('check needs a linked WhatsApp', async () => {
+    const { manager } = setup();
+    await expect(manager.check(TENANT, ['+919800000002'])).rejects.toThrow(/not linked/);
   });
 
   test('inbound: phone numbers only (incl. LID with phone alt), text and captions, duplicates dropped', async () => {

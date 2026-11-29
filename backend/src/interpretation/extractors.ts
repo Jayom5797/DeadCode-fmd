@@ -284,6 +284,59 @@ export function extractDocument(llm: StructuredLlm, part: ContentPart, kind: 'bi
   });
 }
 
+// ---------- Merchants found on the web ----------
+
+export const MerchantExtraction = z.object({
+  merchants: z.array(z.object({
+    name: z.string().describe('Business name as written on the page'),
+    phone: z.string().describe('Phone number exactly as printed'),
+    address: z.string().nullable().describe('Area/address as written, or null'),
+    sourceUrl: z.string(),
+    evidence: z.string().describe('Verbatim phrase from that page containing the business name or phone number'),
+  })),
+});
+export type MerchantExtraction = z.infer<typeof MerchantExtraction>;
+
+export interface WebMerchant { readonly name: string; readonly phoneE164: string; readonly address: string | null; readonly sourceUrl: string; readonly sourceTitle: string; readonly evidence: string }
+
+/** Indian numbers as printed ("+91 86684 89637", "08047643189", "022-2345 6789") to E.164; null if not a valid length. */
+export function indianPhoneToE164(printed: string): string | null {
+  const d = printed.replace(/\D/g, '').replace(/^0+/, '');
+  const national = d.length === 12 && d.startsWith('91') ? d.slice(2) : d;
+  return /^\d{10}$/.test(national) && /^[1-9]/.test(national) ? `+91${national}` : null;
+}
+
+/**
+ * Keeps a merchant only if the cited page has its evidence verbatim and the phone's digits appear in
+ * that evidence, so no number is ever guessed. One entry per number.
+ */
+export function groundMerchants(x: MerchantExtraction, results: readonly SearchResult[]): WebMerchant[] {
+  const byUrl = new Map(results.map((r) => [r.url, r]));
+  const digits = (s: string): string => s.replace(/\D/g, '');
+  const seen = new Set<string>();
+  return x.merchants.flatMap((m) => {
+    const src = byUrl.get(m.sourceUrl);
+    const e164 = indianPhoneToE164(m.phone);
+    if (!src || !e164 || !m.name.trim() || !isGrounded(m.evidence, `${src.title} ${src.content}`)) return [];
+    if (!digits(m.evidence).includes(e164.slice(3)) || seen.has(e164)) return [];
+    seen.add(e164);
+    return [{ name: m.name.trim().slice(0, 120), phoneE164: e164, address: m.address?.trim().slice(0, 200) || null, sourceUrl: src.url, sourceTitle: src.title.slice(0, 200), evidence: m.evidence.slice(0, 300) }];
+  });
+}
+
+export function extractMerchants(llm: StructuredLlm, items: string, city: string, results: readonly SearchResult[]): Promise<ExtractResult<MerchantExtraction>> {
+  const sources = results.map((r, i) => `[${i + 1}] ${r.url}\nTitle: ${r.title}\n${r.content}`).join('\n\n');
+  return llm.extract({
+    purpose: 'merchant search',
+    schema: MerchantExtraction,
+    toolName: 'record_merchants',
+    toolDescription: 'List businesses with phone numbers that sell the items',
+    system: `${COMMON_RULES}\nList businesses (shops, traders, dealers, distributors) in or near the city that sell these items and whose phone number is printed in the sources. Copy the phone exactly as printed and an evidence phrase containing it. Skip directories' own numbers and any business without a number.`,
+    content: [{ text: `Items: ${items}\nCity: ${city}\n\nSources:\n${sources}` }],
+    maxTokens: 2000,
+  });
+}
+
 // ---------- Dealer quote (message, document or call transcript) ----------
 
 const Q = z.string().describe('Verbatim supporting words from the dealer text');

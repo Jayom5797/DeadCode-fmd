@@ -142,7 +142,7 @@ function evidenceIdsOf(e: CaseEvent): string[] {
     case 'evidence.added': return [e.evidence.evidenceId];
     case 'request.captured': case 'outreach.sent': case 'dealer.replied': case 'quote.followup': case 'payee.recorded':
     case 'agreement.issued': case 'agreement.accepted': case 'confirmation.requested': case 'counter.sent': case 'followup.sent':
-    case 'dealer.located':
+    case 'dealer.located': case 'chat.replied':
       return [e.evidenceId];
     case 'items.extracted': return e.evidenceIds;
     case 'checklist.researched': return [...new Set(e.specs.flatMap((s) => s.sourceIds))];

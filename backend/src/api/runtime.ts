@@ -14,7 +14,7 @@ import { TavilySearch } from '../adapters/webSearch';
 import { GatewayMessenger, UnconfiguredMessenger } from '../adapters/whatsapp';
 import { QuoteCallService } from '../app/calls';
 import { ProcurementService } from '../app/procurement';
-import { loadConfig, parseOmniAccounts } from '../config';
+import { loadConfig, parseDirectory, parseOmniAccounts } from '../config';
 import { AppError, notConfigured } from '../errors';
 import { BedrockStructuredLlm } from '../interpretation/llm';
 import { CaseService } from '../session/caseService';
@@ -52,6 +52,7 @@ export function buildRuntime(env: NodeJS.ProcessEnv = process.env) {
     maps: new OpenStreetMap(OSM_USER_AGENT),
     speech: new SarvamSpeechToText(() => secrets.get('Speech-to-text (Sarvam)', 'SSM_SARVAM_KEY', cfg.SSM_SARVAM_KEY)),
     messenger: cfg.GATEWAY_SECRET_ARN ? new GatewayMessenger({ baseUrl: appBaseUrl, secret: readGatewaySecret }) : new UnconfiguredMessenger(),
+    directory: () => readDirectory(secrets, cfg.SSM_DEMO_MERCHANTS),
   }, { llmTokenBudgetPerCase: cfg.LLM_TOKEN_BUDGET_PER_CASE, appBaseUrl });
   const twilioProvider = cfg.TWILIO_ACCOUNT_SID ? new TwilioProvider({
     accountSid: cfg.TWILIO_ACCOUNT_SID,
@@ -78,4 +79,15 @@ export function buildRuntime(env: NodeJS.ProcessEnv = process.env) {
   callService = new QuoteCallService(cases, repo, svc, provider, { baseUrl: appBaseUrl, secret: readGatewaySecret });
   const calls: CallsWiring = { service: callService, twilio: twilioProvider, baseUrl: appBaseUrl };
   return { cfg, cases, svc, repo, gatewaySecret: readGatewaySecret, calls };
+}
+
+/** Merchant directory from SSM; null when the parameter is not set (the dealer search says so). */
+async function readDirectory(secrets: SecretReader, param: string | undefined): Promise<ReturnType<typeof parseDirectory> | null> {
+  if (!param) return null;
+  let json: string;
+  try { json = await secrets.get('Merchant directory', 'SSM_DEMO_MERCHANTS', param); } catch (e) {
+    if (e instanceof AppError && e.code === 'NOT_CONFIGURED') return null;
+    throw e;
+  }
+  try { return parseDirectory(json); } catch (e) { throw new AppError('NOT_CONFIGURED', (e as Error).message, 'Fix the SSM parameter /findmydeal/<stage>/demo-merchants'); }
 }

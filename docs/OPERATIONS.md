@@ -24,7 +24,19 @@ aws ssm put-parameter --region ap-south-1 --type SecureString --name /findmydeal
 aws ssm put-parameter --region ap-south-1 --type SecureString --name /findmydeal/dev/sarvam-api-key      --value '<key>'
 ```
 
-Dealer search and road distance use public OpenStreetMap services (Overpass, Nominatim, OSRM) and need no key.
+Dealer search and road distance use public OpenStreetMap services (Overpass, Nominatim, OSRM) and need no key. "Search the web for dealers" uses the Tavily key; each number shown appears verbatim on the linked source page.
+
+Merchant directory (shown with every dealer search, any product). A String parameter with JSON; `channel` is how the merchant prefers to be contacted. New Lambda containers read it; redeploy to apply at once.
+
+```bash
+aws ssm put-parameter --region ap-south-1 --type String --overwrite --name /findmydeal/dev/demo-merchants --tags Key=Project,Value=FindMyDeal --value '[
+  {"name":"<merchant 1>","phoneE164":"+91XXXXXXXXXX","channel":"whatsapp","area":"<area>"},
+  {"name":"<merchant 2>","phoneE164":"+91XXXXXXXXXX","channel":"whatsapp","area":"<area>"},
+  {"name":"<merchant 3>","phoneE164":"+91XXXXXXXXXX","channel":"call","area":"<area>"}
+]'
+```
+
+A directory number must not be the buyer's own linked WhatsApp number: messages the linked number sends itself are ignored, so that dealer's replies never arrive. A purchase can hold each number once, and a reply goes to the buyer's newest open purchase with that number.
 
 WhatsApp settings (phone-number-id, Meta API version, template) are typed config in `infra/src/config.ts` → `DEV.whatsapp`; redeploy after changing them. See `PENDING.md` for what each one unlocks.
 

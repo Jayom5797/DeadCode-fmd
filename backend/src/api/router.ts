@@ -105,10 +105,16 @@ export function createRouter(svc: ProcurementService, cases: CaseService, intern
     stateName: z.string().nullable().optional(),
     phoneE164: z.string().regex(/^\+[1-9]\d{7,14}$/).nullable(),
     address: z.string().max(300).nullable(),
-    source: z.enum(['openStreetMap', 'buyer']),
+    source: z.enum(['openStreetMap', 'buyer', 'directory', 'webSearch']),
     sourceRef: z.string().max(300).nullable(),
     location: z.object({ lat: z.number(), lng: z.number() }).nullable(),
+    preferredChannel: z.enum(['whatsapp', 'call']).nullable().optional(),
   }), body)));
+  add('POST', '/cases/{caseId}/dealers/search-web', ({ actor, params }) => svc.searchDealersWeb(params.caseId, actor));
+  add('POST', '/cases/{caseId}/dealers/whatsapp-check', ({ actor, params }) => svc.checkWhatsApp(params.caseId, actor));
+  // AI chat on WhatsApp: buyer starts and stops it per dealer.
+  add('POST', '/cases/{caseId}/dealers/{dealerId}/chat', ({ actor, params }) => svc.startChat(params.caseId, actor, params.dealerId));
+  add('POST', '/cases/{caseId}/dealers/{dealerId}/chat/stop', ({ actor, params }) => svc.stopChat(params.caseId, actor, params.dealerId));
   add('DELETE', '/cases/{caseId}/dealers/{dealerId}', ({ actor, params }) => svc.removeDealer(params.caseId, actor, params.dealerId));
   add('PUT', '/cases/{caseId}/mandate', ({ actor, params, body }) => svc.setMandate(params.caseId, actor, parse(Mandate, body)));
 

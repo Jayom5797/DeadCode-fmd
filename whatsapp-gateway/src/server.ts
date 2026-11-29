@@ -1,4 +1,4 @@
-﻿import { timingSafeEqual } from 'node:crypto';
+import { timingSafeEqual } from 'node:crypto';
 import { createServer, Server as HttpServer } from 'node:http';
 import express, { NextFunction, Request, Response } from 'express';
 import type { Logger } from 'pino';
@@ -26,6 +26,10 @@ const SendBody = z.object({
   ]),
 });
 
+/** Numbers checked per request; a purchase rarely has more dealers than this. */
+const MAX_CHECK_NUMBERS = 20;
+const CheckBody = z.object({ tenantId: z.string(), numbers: z.array(E164).min(1).max(MAX_CHECK_NUMBERS) });
+
 const ConnectBody = z.discriminatedUnion('method', [
   z.object({ method: z.literal('qr') }),
   z.object({ method: z.literal('pairing'), phoneE164: E164 }),
@@ -43,7 +47,7 @@ export interface ServerDeps {
  * HTTP + Socket.IO under /wa (behind CloudFront on the app's domain):
  *   GET  /wa/health
  *   GET  /wa/api/status | POST /wa/api/connect | /wa/api/reconnect | /wa/api/disconnect   (buyer token)
- *   POST /wa/internal/send                                                               (shared secret)
+ *   POST /wa/internal/send | /wa/internal/check                                          (shared secret)
  *   Socket.IO at /wa/socket.io: auth.token = buyer token; server emits "wa:state".
  */
 export function createGatewayServer(deps: ServerDeps): { http: HttpServer; io: IoServer } {
@@ -84,6 +88,11 @@ export function createGatewayServer(deps: ServerDeps): { http: HttpServer; io: I
       : c.kind === 'image' ? { kind: 'image' as const, body: Buffer.from(c.base64, 'base64'), mimeType: c.mimeType, caption: c.caption }
         : { kind: 'pdf' as const, body: Buffer.from(c.base64, 'base64'), filename: c.filename, caption: c.caption };
     res.json({ messageId: await deps.manager.send(tenantId, b.toE164, content) });
+  });
+  app.post(`${BASE_PATH}/internal/check`, async (req, res) => {
+    await requireSecret(req);
+    const b = parse(CheckBody, req.body);
+    res.json({ results: await deps.manager.check(assertTenantId(b.tenantId), b.numbers) });
   });
   app.use((_req, res) => { res.status(404).json(new GatewayError(404, 'NOT_FOUND', 'Not found', 'Check the URL').toJSON()); });
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {

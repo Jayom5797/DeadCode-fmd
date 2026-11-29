@@ -160,6 +160,22 @@ export class SessionManager extends EventEmitter {
     });
   }
 
+  /** Which numbers have a WhatsApp account, asked through the buyer's linked session (a lookup; no message is sent). */
+  async check(tenantId: string, numbersE164: readonly string[]): Promise<{ e164: string; onWhatsApp: boolean }[]> {
+    const s = this.sessions.get(tenantId);
+    if (!s?.sock || s.state.status !== 'connected') throw notLinked();
+    const out: { e164: string; onWhatsApp: boolean }[] = [];
+    for (const e164 of numbersE164) {
+      try {
+        const [found] = (await s.sock.onWhatsApp(e164ToDigits(e164))) ?? [];
+        out.push({ e164, onWhatsApp: !!found?.exists });
+      } catch (e) {
+        throw new GatewayError(502, 'WHATSAPP_ERROR', `WhatsApp lookup failed: ${(e as Error).message}`, 'Check that your phone is online, then try again');
+      }
+    }
+    return out;
+  }
+
   async shutdown(): Promise<void> {
     for (const tenantId of [...this.sessions.keys()]) await this.stop(tenantId, false);
   }

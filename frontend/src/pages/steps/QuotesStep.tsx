@@ -11,6 +11,14 @@ interface Preview { dealerId: string; text: string }
 
 /** How often an open call is re-checked; results arrive by webhook when the call ends. */
 const CALL_POLL_MS = 10_000;
+
+const CHAT_END: Record<string, string> = {
+  quoteComplete: 'the quote is complete and within your limits. Review and approve it.',
+  roundsExhausted: 'the dealer did not come down enough after 2 counter-offers.',
+  buyerStopped: 'you stopped it.',
+  replyLimit: 'it reached its reply limit. Continue the conversation yourself.',
+  failed: 'it stopped because of an error.',
+};
 const TERMINAL: readonly string[] = ['completed', 'failed', 'no_answer', 'voicemail'];
 
 function CallBadge({ c }: { c: QuoteCall }) {
@@ -90,11 +98,14 @@ function DealerCard({ dealer, view, caseId, reload, editable }: { dealer: CaseDe
   const messages = Object.values(st.evidence).filter((e) => e.dealerId === dealer.dealerId).sort((a, b) => a.at.localeCompare(b.at));
   const dealerCalls = Object.values(st.calls).filter((c) => c.dealerId === dealer.dealerId).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const activeCall = dealerCalls.some((c) => !TERMINAL.includes(c.status));
+  const chat = st.chats[dealer.dealerId];
+  const chatting = chat?.status === 'active';
+  // Call results and dealer WhatsApp replies (answered by the AI) arrive in the background.
   useEffect(() => {
-    if (!activeCall) return undefined;
+    if (!activeCall && !chatting) return undefined;
     const t = setInterval(() => { void reload(); }, CALL_POLL_MS);
     return () => clearInterval(t);
-  }, [activeCall]);
+  }, [activeCall, chatting]);
 
   const [text, setText] = useState('');
   const [file, setFile] = useState<File | null>(null);
@@ -141,8 +152,31 @@ function DealerCard({ dealer, view, caseId, reload, editable }: { dealer: CaseDe
           {' '}<button className={`${s.btn} ${s.sm}`} disabled={act.busy} onClick={() => void act.run(() => api.post(`/cases/${caseId}/dealers/${dealer.dealerId}/confirmation`))}>{pendingConf ? 'Send again' : 'Send for written confirmation'}</button>
         </div>
       )}
+      {editable && st.mandate && dealer.phoneE164 && (
+        <div className={`${s.alert} ${chatting ? s.alertInfo : chat?.endedReason === 'failed' ? s.alertBad : ''}`}>
+          {chatting ? (
+            <>
+              <strong>AI is chatting with {dealer.name} on WhatsApp</strong> ({chat.replies} {chat.replies === 1 ? 'reply' : 'replies'} sent).
+              {' '}It asks for missing terms and their best price, and counters at your target. It never accepts an order; you approve the deal here.
+              {' '}<button className={`${s.btn} ${s.sec} ${s.sm}`} disabled={act.busy} onClick={() => void act.run(() => api.post(`/cases/${caseId}/dealers/${dealer.dealerId}/chat/stop`))}>Stop AI chat</button>
+            </>
+          ) : (
+            <>
+              {chat && <div className={s.small} style={{ marginBottom: 6 }}>AI chat ended: {CHAT_END[chat.endedReason ?? 'failed']}{chat.endedDetail ? ` ${chat.endedDetail}` : ''}</div>}
+              {dealer.onWhatsApp === false ? <span className={s.small}><Tag kind="gray">Not on WhatsApp</Tag> Use a call or add another number.</span> : (
+                <button className={`${s.btn} ${s.sm}`} disabled={act.busy}
+                  onClick={() => { if (window.confirm(`Let the AI chat with ${dealer.name} on your WhatsApp? It sends your quote request if not sent yet, asks for missing terms and their best price, and offers your target price. It never shares your walk-away price and never accepts an order.`)) void act.run(() => api.post(`/cases/${caseId}/dealers/${dealer.dealerId}/chat`)); }}>
+                  {chat ? 'Restart AI chat on WhatsApp' : 'Let AI chat on WhatsApp'}
+                </button>
+              )}
+              {dealer.onWhatsApp === null || dealer.onWhatsApp === undefined ? <span className={`${s.small} ${s.muted}`}> WhatsApp not checked yet (link WhatsApp, then use "Check WhatsApp" in Dealers).</span> : null}
+            </>
+          )}
+        </div>
+      )}
       {editable && st.mandate?.allowCalls && dealer.phoneE164 && (
         <div className={s.actions}>
+          {dealer.preferredChannel === 'call' && <Tag kind="info">Prefers a call</Tag>}
           <span className={s.small}>Call for quote in</span>
           {(['hi', 'mr', 'en'] as const).map((lang) => (
             <button key={lang} className={`${s.btn} ${s.sec} ${s.sm}`} disabled={act.busy || activeCall}

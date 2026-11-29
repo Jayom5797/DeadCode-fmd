@@ -57,11 +57,15 @@ export const BuyerProfile = z.object({
 export const CaseDealer = CoreDealer.extend({
   phoneE164: z.string().regex(/^\+[1-9]\d{7,14}$/).nullable(),
   address: z.string().nullable(),
-  source: z.enum(['openStreetMap', 'googlePlaces', 'buyer']),
+  source: z.enum(['openStreetMap', 'googlePlaces', 'buyer', 'directory', 'webSearch']),
   sourceRef: z.string().nullable(),
   location: z.object({ lat: z.number(), lng: z.number() }).nullable(),
   /** Where the location came from, shown with distances, e.g. "Mumbai, Maharashtra (from the city name)". */
   locationLabel: z.string().max(300).nullable().optional(),
+  /** Result of the WhatsApp lookup through the buyer's linked number; null/absent = not checked yet. */
+  onWhatsApp: z.boolean().nullable().optional(),
+  /** How a merchant-directory entry prefers to be contacted. */
+  preferredChannel: z.enum(['whatsapp', 'call']).nullable().optional(),
 });
 
 export const LineMandate = z.object({ targetPaise: PaiseAmount, walkAwayPaise: PaiseAmount }).refine((m) => m.targetPaise <= m.walkAwayPaise, 'target must not exceed walk-away');
@@ -87,6 +91,10 @@ export const ReportedQuote = z.object({
   raw: z.record(z.string(), z.string()),
 });
 export type ReportedQuote = z.infer<typeof ReportedQuote>;
+export const ChatAction = z.enum(['askMissing', 'askBestPrice', 'counter', 'thanks']);
+export type ChatAction = z.infer<typeof ChatAction>;
+export const ChatEndReason = z.enum(['quoteComplete', 'roundsExhausted', 'buyerStopped', 'replyLimit', 'failed']);
+export type ChatEndReason = z.infer<typeof ChatEndReason>;
 const e = <T extends string, S extends z.ZodRawShape>(type: T, shape: S) => z.object({ type: z.literal(type), ...shape });
 
 export const CaseEvent = z.discriminatedUnion('type', [
@@ -115,6 +123,11 @@ export const CaseEvent = z.discriminatedUnion('type', [
   e('dealer.added', { dealer: CaseDealer }),
   e('dealer.removed', { dealerId: Id }),
   /** Dealer position learned later, e.g. the dispatch place the dealer named on a call. */
+  e('whatsapp.checked', { dealerId: Id, onWhatsApp: z.boolean() }),
+  /** Buyer approval for the AI to carry the WhatsApp conversation with one dealer (within the mandate). */
+  e('chat.started', { dealerId: Id }),
+  e('chat.replied', { dealerId: Id, action: ChatAction, wording: z.enum(['ai', 'template']), evidenceId: Id }),
+  e('chat.ended', { dealerId: Id, reason: ChatEndReason, detail: z.string().max(300).nullable() }),
   e('dealer.located', { dealerId: Id, location: z.object({ lat: z.number(), lng: z.number() }), label: z.string().min(1).max(300), evidenceId: Id }),
   e('mandate.set', { mandate: Mandate }),
   e('outreach.approved', { dealerIds: z.array(Id).min(1), channel: z.enum(['whatsapp', 'call']) }),

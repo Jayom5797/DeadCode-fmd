@@ -1,7 +1,7 @@
 import { Claim, normalizeSpecValue, Quote, Requirement, SpecAttribute, Unit } from '@findmydeal/core';
 import { z } from 'zod';
 import { AppError } from '../errors';
-import { Actor, BuyerProfile, CallStatus, CaseDealer, CaseEvent, ChecklistSpec, Evidence, ExtractedItem, Mandate, ReportedQuote, TERMINAL_CALL_STATUSES } from './events';
+import { Actor, BuyerProfile, CallStatus, CaseDealer, CaseEvent, ChatEndReason, ChecklistSpec, Evidence, ExtractedItem, Mandate, ReportedQuote, TERMINAL_CALL_STATUSES } from './events';
 
 export type UnitT = z.infer<typeof Unit>;
 
@@ -60,6 +60,14 @@ export interface AgreementState {
   readonly acceptedEvidenceId: string | null;
 }
 
+export interface ChatState {
+  readonly status: 'active' | 'ended';
+  readonly startedAt: string;
+  readonly replies: number;
+  readonly bestPriceAsked: boolean;
+  readonly endedReason: ChatEndReason | null;
+  readonly endedDetail: string | null;
+}
 export interface CaseState {
   readonly caseId: string;
   readonly ownerId: string;
@@ -79,6 +87,8 @@ export interface CaseState {
   readonly confirmations: Readonly<Record<string, { readonly quoteId: string; readonly code: string; readonly evidenceId: string }>>;
   readonly counterRounds: Readonly<Record<string, number>>;
   readonly calls: Readonly<Record<string, QuoteCall>>;
+  /** AI WhatsApp conversations, by dealer id. */
+  readonly chats: Readonly<Record<string, ChatState>>;
   readonly quotes: readonly Quote[];
   readonly claims: readonly Claim[];
   readonly payees: Readonly<Record<string, { upiId: string; evidenceId: string }>>;
@@ -108,6 +118,13 @@ function requireEvidence(s: CaseState, ...ids: string[]): void {
   for (const id of ids) if (!s.evidence[id]) throw bad(`Unknown evidence ${id}`, { evidenceId: id });
 }
 
+/** Component name of the AI WhatsApp chat; it acts only for dealers whose chat the buyer started. */
+export const AI_CHAT_COMPONENT = 'ai-chat';
+/** The buyer, or the AI chat while the buyer's approved chat with this dealer is active. */
+function requireBuyerOrChat(actor: Actor, s: CaseState, dealerId: string, what: string): void {
+  if (actor.kind === 'system' && actor.component === AI_CHAT_COMPONENT && s.chats[dealerId]?.status === 'active') return;
+  requireBuyer(actor, s, what);
+}
 function requireBuyer(actor: Actor, s: CaseState, what: string): void {
   if (actor.kind !== 'buyer' || actor.userId !== s.ownerId) throw new AppError('FORBIDDEN', `Only the buyer can ${what}`, 'Sign in as the buyer who owns this case');
 }
@@ -201,6 +218,7 @@ export function initialState(caseId: string, at: string, ownerId: string, buyer:
     confirmations: {},
     counterRounds: {},
     calls: {},
+    chats: {},
     quotes: [],
     claims: [],
     payees: {},
@@ -356,6 +374,35 @@ export function applyEvent(prev: CaseState | null, caseId: string, at: string, a
       const { [ev.dealerId]: _gone, ...rest } = s.dealers;
       return { ...s, dealers: rest };
     }
+    case 'whatsapp.checked': {
+      const d = s.dealers[ev.dealerId];
+      if (!d) throw bad('Unknown dealer', { dealerId: ev.dealerId });
+      return { ...s, dealers: { ...s.dealers, [ev.dealerId]: { ...d, onWhatsApp: ev.onWhatsApp } } };
+    }
+    case 'chat.started': {
+      requireBuyer(actor, s, 'start an AI chat');
+      requireStatus(s, QUOTING, 'start an AI chat');
+      if (!s.mandate) throw bad('Set target and walk-away prices before the AI chats with dealers');
+      const d = s.dealers[ev.dealerId];
+      if (!d) throw bad('Unknown dealer', { dealerId: ev.dealerId });
+      if (!d.phoneE164) throw bad(` has no phone number`, { dealerId: ev.dealerId });
+      if (d.onWhatsApp === false) throw bad(` is not on WhatsApp`, { dealerId: ev.dealerId });
+      if (s.chats[ev.dealerId]?.status === 'active') throw bad('The AI is already chatting with this dealer');
+      return { ...s, chats: { ...s.chats, [ev.dealerId]: { status: 'active', startedAt: at, replies: 0, bestPriceAsked: false, endedReason: null, endedDetail: null } } };
+    }
+    case 'chat.replied': {
+      requireBuyerOrChat(actor, s, ev.dealerId, 'reply in the AI chat');
+      requireEvidence(s, ev.evidenceId);
+      const c = s.chats[ev.dealerId];
+      if (c?.status !== 'active') throw bad('No active AI chat with this dealer');
+      return { ...s, chats: { ...s.chats, [ev.dealerId]: { ...c, replies: c.replies + 1, bestPriceAsked: c.bestPriceAsked || ev.action === 'askBestPrice' } } };
+    }
+    case 'chat.ended': {
+      requireBuyerOrChat(actor, s, ev.dealerId, 'end the AI chat');
+      const c = s.chats[ev.dealerId];
+      if (c?.status !== 'active') throw bad('No active AI chat with this dealer');
+      return { ...s, chats: { ...s.chats, [ev.dealerId]: { ...c, status: 'ended', endedReason: ev.reason, endedDetail: ev.detail } } };
+    }
     case 'dealer.located': {
       // Recorded by the system from the dealer's own words (call or message); evidence is linked.
       const d = s.dealers[ev.dealerId];
@@ -449,7 +496,7 @@ export function applyEvent(prev: CaseState | null, caseId: string, at: string, a
     }
 
     case 'counter.sent': {
-      requireBuyer(actor, s, 'send a counter-offer');
+      requireBuyerOrChat(actor, s, ev.dealerId, 'send a counter-offer');
       requireStatus(s, QUOTING, 'send a counter-offer');
       requireEvidence(s, ev.evidenceId);
       if (!s.dealers[ev.dealerId]) throw bad('Unknown dealer', { dealerId: ev.dealerId });
@@ -459,7 +506,7 @@ export function applyEvent(prev: CaseState | null, caseId: string, at: string, a
     }
 
     case 'followup.sent':
-      requireBuyer(actor, s, 'send a follow-up');
+      requireBuyerOrChat(actor, s, ev.dealerId, 'send a follow-up');
       requireEvidence(s, ev.evidenceId);
       if (!s.followups[ev.dealerId]) throw bad('Nothing to follow up with this dealer');
       return s;

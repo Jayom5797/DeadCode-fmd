@@ -5,6 +5,24 @@ import { z } from 'zod';
  * Integration secrets are SSM SecureString parameter NAMES, not values; values are read at call time.
  * Anything optional and absent makes its adapter throw NOT_CONFIGURED when used.
  */
+/**
+ * Merchant directory shown with every dealer search (SSM String parameter, JSON), e.g.
+ * [{"name":"Shree Ganesh Traders","phoneE164":"+9198xxxxxxxx","channel":"whatsapp","area":"Vasai West"}]
+ */
+export const DirectoryMerchants = z.array(z.object({
+  name: z.string().min(1).max(120),
+  phoneE164: z.string().regex(/^\+[1-9]\d{7,14}$/),
+  channel: z.enum(['whatsapp', 'call']),
+  area: z.string().max(200).nullable().default(null),
+})).max(20);
+export function parseDirectory(json: string): z.infer<typeof DirectoryMerchants> {
+  let raw: unknown;
+  try { raw = JSON.parse(json); } catch { throw new Error('Merchant directory is not valid JSON'); }
+  const r = DirectoryMerchants.safeParse(raw);
+  if (!r.success) throw new Error(`Merchant directory is invalid: ${r.error.issues.map((i) => `[${i.path.join('.')}] ${i.message}`).join('; ')}`);
+  return r.data;
+}
+
 export const OmniAccounts = z.array(z.object({
   name: z.string().regex(/^[\w-]{1,32}$/),
   /** SSM SecureString parameter holding this account's API key. */
@@ -42,6 +60,8 @@ const Env = z.object({
   /** Calling provider for AI quote calls (docs/CALLING_SETUP.md). */
   CALLING_PROVIDER: z.enum(['omnidimension', 'twilio']).default('omnidimension'),
   /** SSM parameter (String) holding the JSON list of OmniDimension accounts; see parseOmniAccounts. */
+  /** SSM parameter (String) with the merchant directory JSON; see parseDirectory. Absent = no directory. */
+  SSM_DEMO_MERCHANTS: z.string().optional(),
   SSM_OMNIDIM_ACCOUNTS: z.string().optional(),
   TWILIO_ACCOUNT_SID: z.string().regex(/^AC[0-9a-f]{32}$/).optional(),
   SSM_TWILIO_AUTH_TOKEN: z.string().optional(),

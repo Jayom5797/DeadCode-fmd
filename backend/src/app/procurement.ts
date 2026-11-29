@@ -7,16 +7,17 @@ import { WebSearch } from '../adapters/webSearch';
 import { GatewayInbound, Messenger } from '../adapters/whatsapp';
 import { AppError } from '../errors';
 import {
-  ChecklistForExtraction, countsFor, extractDocument, extractHsn, extractQuote, extractRequest, extractResearch, groundHsn, groundResearch, LineForQuote, QuoteExtraction, SearchResult,
+  ChecklistForExtraction, countsFor, draftMessage, extractDocument, extractHsn, extractMerchants, extractQuote, extractRequest, extractResearch, groundHsn, groundMerchants, groundResearch, LineForQuote, QuoteExtraction, SearchResult,
 } from '../interpretation/extractors';
 import { ContentPart, ExtractResult, StructuredLlm } from '../interpretation/llm';
 import { agreementHash, describePayment, renderAgreement } from '../planning/agreement';
+import { chatActionOf, chatFacts, chatTemplate, nextChatStep } from '../planning/chat';
 import { estimateFreight } from '../planning/freight';
 import { nextNegotiationAction, NegotiationAction } from '../planning/negotiation';
 import { checkOtp, generateOtp, generateToken, OTP_TTL_MS, otpHash, tokenHash } from '../planning/otp';
 import { advanceAmount, upiPaymentLink } from '../planning/upi';
 import { CaseService } from '../session/caseService';
-import { CaseState, claimsForCurrentQuote, currentQuotes, specAttributes } from '../session/caseState';
+import { AI_CHAT_COMPONENT, CaseState, claimsForCurrentQuote, currentQuotes, specAttributes } from '../session/caseState';
 import { Actor, BuyerProfile, CaseDealer, CaseEvent, Mandate } from '../session/events';
 import { CaseRepository } from '../session/ports';
 import { nextStep, NextStep, quantityFromAnswer } from '../validation/clarification';
@@ -28,6 +29,8 @@ export interface Integrations {
   readonly maps: Maps;
   readonly messenger: Messenger;
   readonly speech: SpeechToText;
+  /** Merchant directory shown with every dealer search; null when not configured. */
+  readonly directory?: () => Promise<readonly DirectoryMerchant[] | null>;
 }
 
 export interface Limits {
@@ -44,6 +47,13 @@ export const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
  * sent within one API call (29 s limit).
  */
 export const MAX_DEALERS_PER_SEND = 5;
+/** Web dealer search: one query per item, at most this many items, and results per query (Tavily cost and latency). */
+export const MAX_WEB_DEALER_QUERIES = 2;
+export const WEB_DEALER_RESULTS_PER_QUERY = 8;
+/** The AI WhatsApp chat acts as this system actor, only for dealers whose chat the buyer started. */
+const AI_CHAT_ACTOR: Actor = { kind: 'system', component: AI_CHAT_COMPONENT };
+
+export interface DirectoryMerchant { readonly name: string; readonly phoneE164: string; readonly channel: 'whatsapp' | 'call'; readonly area: string | null }
 /** A shop location farther than this from the typed city is treated as a wrong device location (city limits plus suburbs). */
 export const MAX_SHOP_KM_FROM_CITY = 75;
 
@@ -311,19 +321,47 @@ export class ProcurementService {
   // ---------- Phase 2: dealer discovery ----------
 
   /**
-   * Shops near the buyer from OpenStreetMap (free, no key). Uses the shared shop location, or the
-   * buyer's city when no location was shared. Map data has few phone numbers; the buyer adds them.
+   * Shops near the buyer from OpenStreetMap (free, no key), plus the merchant directory. Uses the shared
+   * shop location, or the buyer's city when no location was shared. Map data has few phone numbers.
    */
-  async searchDealers(caseId: string, actor: Actor, radiusKm: number): Promise<{ center: { lat: number; lng: number; label: string }; places: PlaceCandidate[] }> {
+  async searchDealers(caseId: string, actor: Actor, radiusKm: number): Promise<{ center: { lat: number; lng: number; label: string }; places: PlaceCandidate[]; directoryConfigured: boolean }> {
     const state = await this.cases.get(caseId, actor);
     this.requireRequirement(state);
     const center = state.buyer.location
       ? { ...state.buyer.location, label: state.buyer.locationLabel ?? `Your shop location (${state.buyer.city})` }
       : await this.x.maps.geocode(`${state.buyer.city}, India`);
     if (!center) throw new AppError('VALIDATION', `Could not find "${state.buyer.city}" on the map`, 'Share your shop location, or add dealers you know yourself');
-    const found = await this.x.maps.searchDealers(center, radiusKm * 1000);
+    const [found, directory] = await Promise.all([this.x.maps.searchDealers(center, radiusKm * 1000), this.x.directory ? this.x.directory() : Promise.resolve(null)]);
     const known = new Set(Object.values(state.dealers).flatMap((d) => [d.phoneE164, d.sourceRef]).filter(Boolean));
-    return { center, places: found.filter((p) => !known.has(p.placeId) && (!p.phoneE164 || !known.has(p.phoneE164))) };
+    const fromDirectory = (directory ?? []).map((m, i): PlaceCandidate => ({
+      placeId: `directory/${i + 1}`, name: m.name, address: m.area ?? '', phoneE164: m.phoneE164, city: state.buyer.city, stateName: null,
+      location: null, mapsUri: null, kind: 'merchant directory', distanceKm: null, source: 'directory', channel: m.channel,
+    }));
+    const fresh = (p: PlaceCandidate): boolean => !known.has(p.placeId) && (!p.phoneE164 || !known.has(p.phoneE164));
+    return { center, places: [...fromDirectory, ...found.map((p) => ({ ...p, source: 'openStreetMap' as const }))].filter(fresh), directoryConfigured: directory !== null };
+  }
+
+  /**
+   * Businesses with a printed phone number, from web search results (Tavily), for the requirement's
+   * items in the buyer's city. Each number appears verbatim on the cited page; the page is the source.
+   * Nobody is contacted until the buyer chooses to.
+   */
+  async searchDealersWeb(caseId: string, actor: Actor): Promise<{ places: PlaceCandidate[]; sources: number }> {
+    const state = await this.cases.get(caseId, actor);
+    const req = this.requireRequirement(state);
+    this.checkBudget(state);
+    const area = state.buyer.address ? `${state.buyer.address} ${state.buyer.city}` : state.buyer.city;
+    const queries = req.lines.slice(0, MAX_WEB_DEALER_QUERIES).map((l) => `${l.itemName} dealers in ${area} contact number`);
+    const results = dedupeResults((await Promise.all(queries.map((q) => this.x.search.search(q, WEB_DEALER_RESULTS_PER_QUERY)))).flat());
+    if (!results.length) return { places: [], sources: 0 };
+    const r = await extractMerchants(this.x.llm, req.lines.map((l) => l.itemName).join(', '), state.buyer.city, results);
+    await this.cases.dispatch(caseId, actor, [this.usage('merchant search', r)]);
+    const known = new Set(Object.values(state.dealers).map((d) => d.phoneE164).filter(Boolean));
+    const places = groundMerchants(r.value, results).filter((m) => !known.has(m.phoneE164)).map((m): PlaceCandidate => ({
+      placeId: `web/${m.phoneE164}`, name: m.name, address: m.address ?? '', phoneE164: m.phoneE164, city: state.buyer.city, stateName: null,
+      location: null, mapsUri: m.sourceUrl, kind: new URL(m.sourceUrl).hostname.replace(/^www\./, ''), distanceKm: null, source: 'webSearch', channel: null,
+    }));
+    return { places, sources: results.length };
   }
 
   async addDealer(caseId: string, actor: Actor, input: {
@@ -333,20 +371,122 @@ export class ProcurementService {
     stateName?: string | null;
     phoneE164: string | null;
     address: string | null;
-    source: 'openStreetMap' | 'googlePlaces' | 'buyer';
+    source: 'openStreetMap' | 'googlePlaces' | 'buyer' | 'directory' | 'webSearch';
     sourceRef: string | null;
     location: { lat: number; lng: number } | null;
+    preferredChannel?: 'whatsapp' | 'call' | null;
   }): Promise<CaseState> {
-    let stateCode = input.stateCode ?? stateCodeFor(input.stateName ?? null);
-    // Map entries rarely carry the state: read it from the map at the shop's position.
-    if (!stateCode && input.location) stateCode = stateCodeFor(await this.x.maps.stateAt(input.location).catch(() => null));
-    if (!stateCode) throw new AppError('VALIDATION', `State of ${input.name} is unknown`, 'Choose the dealer\'s state; GST depends on it');
     const placed = input.location ? { location: input.location, locationLabel: 'shop position on OpenStreetMap' } : await this.approximateDealerLocation(input.address, input.city);
-    const dealer: CaseDealer = { dealerId: this.cases.newId('dlr'), name: input.name, city: input.city, stateCode, phoneE164: input.phoneE164, address: input.address, source: input.source, sourceRef: input.sourceRef, ...placed };
-    const next = await this.cases.dispatch(caseId, actor, [{ type: 'dealer.added', dealer }]);
-    if (dealer.phoneE164) await this.repo.putIndex('dealerPhone', dealer.phoneE164, caseId, dealer.dealerId);
+    let stateCode = input.stateCode ?? stateCodeFor(input.stateName ?? null);
+    // Map and web entries rarely carry the state: read it from the map at the dealer's position.
+    if (!stateCode && placed.location) stateCode = stateCodeFor(await this.x.maps.stateAt(placed.location).catch(() => null));
+    if (!stateCode) throw new AppError('VALIDATION', `State of ${input.name} is unknown`, 'Choose the dealer\'s state; GST depends on it');
+    const dealer: CaseDealer = {
+      dealerId: this.cases.newId('dlr'), name: input.name, city: input.city, stateCode, phoneE164: input.phoneE164, address: input.address,
+      source: input.source, sourceRef: input.sourceRef, ...placed, onWhatsApp: null, preferredChannel: input.preferredChannel ?? null,
+    };
+    let next = await this.cases.dispatch(caseId, actor, [{ type: 'dealer.added', dealer }]);
+    if (dealer.phoneE164) {
+      await this.repo.putIndex('dealerPhone', dealer.phoneE164, caseId, dealer.dealerId);
+      // Best effort: without a linked WhatsApp the dealer shows "not checked" and the buyer can check later.
+      try {
+        const r = await this.x.messenger.checkNumbers(next.ownerId, [dealer.phoneE164]);
+        if (r[dealer.phoneE164] !== undefined) next = await this.cases.dispatch(caseId, actor, [{ type: 'whatsapp.checked', dealerId: dealer.dealerId, onWhatsApp: r[dealer.phoneE164] }]);
+      } catch (e) {
+        console.info(JSON.stringify({ level: 'info', msg: 'whatsapp check skipped', caseId, dealerId: dealer.dealerId, reason: (e as Error).message }));
+      }
+    }
     return next;
   }
+
+  /** Buyer-initiated: looks up every dealer number on WhatsApp through the buyer's linked number. */
+  async checkWhatsApp(caseId: string, actor: Actor): Promise<CaseState> {
+    const state = await this.cases.get(caseId, actor);
+    const dealers = Object.values(state.dealers).filter((d) => d.phoneE164);
+    if (!dealers.length) return state;
+    const r = await this.x.messenger.checkNumbers(state.ownerId, dealers.map((d) => d.phoneE164!));
+    const events: Ev[] = dealers.filter((d) => r[d.phoneE164!] !== undefined).map((d) => ({ type: 'whatsapp.checked', dealerId: d.dealerId, onWhatsApp: r[d.phoneE164!] }));
+    return events.length ? this.cases.dispatch(caseId, actor, events) : state;
+  }
+
+  // ---------- AI chat on WhatsApp ----------
+
+  /**
+   * Buyer approval for the AI to carry the WhatsApp conversation with one dealer. Sends the quote
+   * request if it was not sent yet; otherwise answers the dealer's last message. The AI never accepts
+   * a deal: it gathers terms, asks for the best price once and sends counter-offers within the mandate.
+   */
+  async startChat(caseId: string, actor: Actor, dealerId: string): Promise<CaseState> {
+    let s = await this.cases.dispatch(caseId, actor, [{ type: 'chat.started', dealerId }]);
+    if (s.outreach[dealerId]?.status !== 'sent') {
+      s = await this.approveOutreach(caseId, actor, [dealerId]);
+      if (s.outreach[dealerId]?.status === 'failed') {
+        return this.cases.dispatch(caseId, actor, [{ type: 'chat.ended', dealerId, reason: 'failed', detail: (s.outreach[dealerId].lastError ?? 'Quote request could not be sent').slice(0, 300) }]);
+      }
+      return s;
+    }
+    return this.chatTurnSafely(caseId, dealerId);
+  }
+
+  stopChat(caseId: string, actor: Actor, dealerId: string): Promise<CaseState> {
+    return this.cases.dispatch(caseId, actor, [{ type: 'chat.ended', dealerId, reason: 'buyerStopped', detail: null }]);
+  }
+
+  /** One AI turn; a failure ends the chat with the reason shown to the buyer instead of failing the inbound message. */
+  private async chatTurnSafely(caseId: string, dealerId: string): Promise<CaseState> {
+    try {
+      return await this.chatTurn(caseId, dealerId);
+    } catch (e) {
+      const detail = (e instanceof AppError ? `${e.message}. ${e.action}` : (e as Error).message).slice(0, 300);
+      console.error(JSON.stringify({ level: 'error', msg: 'ai chat turn failed', caseId, dealerId, detail }));
+      const s = await this.loadForActor(caseId, AI_CHAT_ACTOR);
+      if (s.chats[dealerId]?.status !== 'active') return s;
+      return this.cases.dispatch(caseId, AI_CHAT_ACTOR, [{ type: 'chat.ended', dealerId, reason: 'failed', detail }]);
+    }
+  }
+
+  /** Answers the dealer's latest message: next step by code (planning/chat.ts), wording by the model within FindMyDeal's facts. */
+  private async chatTurn(caseId: string, dealerId: string): Promise<CaseState> {
+    const state = await this.loadForActor(caseId, AI_CHAT_ACTOR);
+    if (state.chats[dealerId]?.status !== 'active') return state;
+    // Reply only when the dealer spoke last, so a retry or a second trigger never double-messages.
+    const mine = Object.values(state.evidence).filter((e) => e.dealerId === dealerId);
+    const lastIn = mine.filter((e) => e.kind === 'dealerMessage').map((e) => e.at).sort().pop();
+    const lastOut = mine.filter((e) => e.kind === 'outboundMessage').map((e) => e.at).sort().pop();
+    if (!lastIn || (lastOut && lastOut > lastIn)) return state;
+    const dealer = state.dealers[dealerId];
+    const req = this.requireRequirement(state);
+    const step = nextChatStep(state, dealerId);
+    const say = step.kind === 'end' ? { kind: 'thanks' as const } : step;
+    const words = await this.chatWording(state, req, dealer, say, await this.dealerWrittenText(state, dealerId));
+    const messageId = await this.x.messenger.sendText(state.ownerId, dealer.phoneE164!, words.text);
+    const ev = await this.cases.storeTextEvidence(caseId, 'outboundMessage', `AI chat to ${dealer.name} (${messageId})`, words.text, { dealerId });
+    const evidenceId = ev.evidence.evidenceId;
+    const events: Ev[] = [ev, ...(words.usage ? [words.usage] : [])];
+    if (step.kind === 'counter') events.push({ type: 'counter.sent', dealerId, round: step.round, prices: { ...step.prices }, evidenceId });
+    events.push({ type: 'chat.replied', dealerId, action: chatActionOf(say), wording: words.wording, evidenceId });
+    if (step.kind === 'end') events.push({ type: 'chat.ended', dealerId, reason: step.reason, detail: null });
+    return this.cases.dispatch(caseId, AI_CHAT_ACTOR, events);
+  }
+
+  /**
+   * The model words the message from FindMyDeal's facts only (draftMessage rejects any number not in the
+   * facts). If the draft fails its checks or the budget is spent, the fixed template is sent instead and
+   * the ledger records "template".
+   */
+  private async chatWording(state: CaseState, req: Requirement, dealer: CaseDealer, step: Parameters<typeof chatFacts>[3], dealerText: string): Promise<{ text: string; wording: 'ai' | 'template'; usage: Ev | null }> {
+    const language = /[\u0900-\u097F]/.test(dealerText.slice(-500)) ? 'Hindi in Devanagari script' : 'Hinglish (Hindi written in English letters), short and polite like a WhatsApp message';
+    if (state.llmTokensUsed < this.limits.llmTokenBudgetPerCase) {
+      try {
+        const r = await draftMessage(this.x.llm, 'chat reply', language, chatFacts(state, req, dealer.name, step));
+        return { text: r.value.text, wording: 'ai', usage: this.usage('chat reply', r) };
+      } catch (e) {
+        if (!(e instanceof AppError) || e.code !== 'LLM_INVALID_OUTPUT') throw e;
+      }
+    }
+    return { text: chatTemplate(state, req, dealer.name, step), wording: 'template', usage: null };
+  }
+
   /**
    * Approximate position for a dealer the buyer typed in, from the address or city, so freight can be
    * estimated. The label says it is approximate and is shown with every distance. A map lookup failure
@@ -659,11 +799,16 @@ export class ProcurementService {
   }
 
   /** A dealer message received on the buyer's linked WhatsApp (from the gateway). */
-  async ingestWhatsApp(m: GatewayInbound): Promise<{ routed: boolean; caseId?: string }> {
+  async ingestWhatsApp(m: GatewayInbound): Promise<{ routed: boolean; caseId?: string; duplicate?: true }> {
     const route = await this.routeInbound(m.fromE164, m.tenantId);
     if (!route) return { routed: false };
+    // The gateway retries on timeouts; a message already stored is not stored or answered again.
+    const key = `${m.tenantId}:${m.waMessageId}`;
+    if ((await this.repo.findIndex('waMessage', key)).length) return { routed: true, caseId: route.caseId, duplicate: true };
     const attachment = m.attachment ? { body: new Uint8Array(Buffer.from(m.attachment.fileBase64, 'base64')), mimeType: m.attachment.mimeType, filename: m.attachment.filename } : undefined;
-    await this.ingestDealerMessage(route.caseId, { kind: 'system', component: 'whatsapp-gateway' }, route.dealerId, m.text, attachment);
+    const s = await this.ingestDealerMessage(route.caseId, { kind: 'system', component: 'whatsapp-gateway' }, route.dealerId, m.text, attachment);
+    await this.repo.putIndex('waMessage', key, route.caseId, route.dealerId);
+    if (s.chats[route.dealerId]?.status === 'active') await this.chatTurnSafely(route.caseId, route.dealerId);
     return { routed: true, caseId: route.caseId };
   }
 

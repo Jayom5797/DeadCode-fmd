@@ -12,8 +12,11 @@ export interface CaseRepository {
   deleteCase(caseId: string, ownerId: string, indexes: readonly { kind: IndexKind; key: string }[]): Promise<void>;
 }
 
-/** dealerPhone: E.164 -> (case, dealerId). agreementToken: sha256(token) -> (case, agreementId). callRef: provider:externalCallId -> (case, quoteCallId). */
-export type IndexKind = 'dealerPhone' | 'agreementToken' | 'callRef';
+/**
+ * dealerPhone: E.164 -> (case, dealerId). agreementToken: sha256(token) -> (case, agreementId). callRef: provider:externalCallId -> (case, quoteCallId).
+ * waMessage: tenantId:WhatsApp message id -> (case, dealerId), so a gateway retry is not processed (and answered) twice.
+ */
+export type IndexKind = 'dealerPhone' | 'agreementToken' | 'callRef' | 'waMessage';
 
 export interface EvidenceStore {
   put(caseId: string, evidenceId: string, body: Uint8Array, mimeType: string): Promise<{ s3Key: string; sha256: string }>;

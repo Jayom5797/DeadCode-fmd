@@ -58,6 +58,12 @@ prototype/  static clickable prototype (reference only)
 9. A price in another unit than the order (₹11 per metre for 100 pieces) is not converted: the line has no comparable price and the follow-up asks for the price per ordered unit.
 10. Locations: a device location outside the buyer's GST state, or more than 75 km from the typed city, is rejected when a case is opened. Dealer positions carry a label saying where they came from (map, city name, or the dispatch place the dealer named), shown with every freight estimate.
 
+## Dealer discovery and AI chat on WhatsApp
+
+- Sources: OpenStreetMap shops, web search results (Tavily; `groundMerchants()` keeps a number only if its digits are in a verbatim phrase on the cited page), the merchant directory (SSM `demo-merchants`), and dealers the buyer types.
+- When a dealer with a number is added, the gateway looks it up on WhatsApp through the buyer's linked number (`/wa/internal/check`, no message sent). Without a linked WhatsApp it stays "not checked" and the buyer can check later.
+- AI chat: the buyer starts it per dealer (`chat.started`), like a call. On each dealer reply the next step is decided by code (`planning/chat.ts`): ask for missing terms, ask once for the best price, counter-offer by the negotiation policy (max 2 rounds), then thank and stop. The model only words the message from FindMyDeal's facts (never the walk-away price, never the dealer's text); `draftMessage` rejects any number not in the facts, and then a fixed template is sent (`chat.replied.wording = template`). The AI acts as system actor `ai-chat`, allowed only for that dealer while the chat is active. It never accepts an order: the buyer approves in the app. A loop guard stops it after 6 replies; it replies only when the dealer spoke last, and gateway retries are dropped by WhatsApp message id.
+
 ## Buyer control
 
 Nothing leaves the system without a buyer action for that step: quote requests, follow-ups, counter-offers, confirmation requests, AI calls, the agreement and the payment link. A quote heard only on a call cannot be approved until the dealer confirms it in writing ("CONFIRM <code>"), and any difference between what was said and what was written blocks approval until the buyer resolves it.

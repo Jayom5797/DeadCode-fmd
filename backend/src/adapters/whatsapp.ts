@@ -7,6 +7,8 @@ import { AppError, notConfigured } from '../errors';
  */
 export interface Messenger {
   sendText(tenantId: string, toE164: string, text: string): Promise<string>;
+  /** Which numbers have WhatsApp, looked up through the buyer's linked number (no message is sent). */
+  checkNumbers(tenantId: string, numbersE164: readonly string[]): Promise<Record<string, boolean>>;
 }
 
 export interface GatewaySettings {
@@ -17,6 +19,7 @@ export interface GatewaySettings {
 }
 
 const GatewayReply = z.object({ messageId: z.string().min(1) });
+const GatewayCheckReply = z.object({ results: z.array(z.object({ e164: z.string(), onWhatsApp: z.boolean() })) });
 const GatewayErrorBody = z.object({ error: z.object({ code: z.string(), message: z.string(), action: z.string() }) });
 /** Pacing in the gateway adds a few seconds per message; stay under the API Lambda's 29 s. */
 const SEND_TIMEOUT_MS = 20_000;
@@ -25,12 +28,21 @@ export class GatewayMessenger implements Messenger {
   constructor(private readonly s: GatewaySettings, private readonly fetchImpl: typeof fetch = fetch) {}
 
   async sendText(tenantId: string, toE164: string, text: string): Promise<string> {
+    return (await this.post('/wa/internal/send', { tenantId, toE164, content: { kind: 'text', text } }, GatewayReply)).messageId;
+  }
+
+  async checkNumbers(tenantId: string, numbersE164: readonly string[]): Promise<Record<string, boolean>> {
+    const r = await this.post('/wa/internal/check', { tenantId, numbers: numbersE164 }, GatewayCheckReply);
+    return Object.fromEntries(r.results.map((x) => [x.e164, x.onWhatsApp]));
+  }
+
+  private async post<T>(path: string, payload: unknown, schema: z.ZodType<T>): Promise<T> {
     let res: Response;
     try {
-      res = await this.fetchImpl(`${(await this.s.baseUrl()).replace(/\/$/, '')}/wa/internal/send`, {
+      res = await this.fetchImpl(`${(await this.s.baseUrl()).replace(/\/$/, '')}${path}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-fmd-gateway-secret': await this.s.secret() },
-        body: JSON.stringify({ tenantId, toE164, content: { kind: 'text', text } }),
+        body: JSON.stringify(payload),
         signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
       });
     } catch (e) {
@@ -39,9 +51,9 @@ export class GatewayMessenger implements Messenger {
     }
     const body: unknown = await res.json().catch(() => null);
     if (res.ok) {
-      const r = GatewayReply.safeParse(body);
+      const r = schema.safeParse(body);
       if (!r.success) throw new AppError('EXTERNAL_API', 'WhatsApp gateway reply had an unexpected shape', 'Report this');
-      return r.data.messageId;
+      return r.data;
     }
     const err = GatewayErrorBody.safeParse(body);
     const msg = err.success ? err.data.error : { code: 'HTTP', message: `WhatsApp gateway returned HTTP ${res.status}`, action: 'Try again' };
@@ -55,6 +67,7 @@ export class GatewayMessenger implements Messenger {
 /** Used when the gateway secret is not configured. */
 export class UnconfiguredMessenger implements Messenger {
   sendText(): Promise<string> { return Promise.reject(notConfigured('WhatsApp gateway', 'GATEWAY_SECRET_ARN')); }
+  checkNumbers(): Promise<Record<string, boolean>> { return Promise.reject(notConfigured('WhatsApp gateway', 'GATEWAY_SECRET_ARN')); }
 }
 
 /** Body the gateway posts for each dealer message (POST /api/internal/whatsapp/inbound). */

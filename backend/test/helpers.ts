@@ -5,7 +5,7 @@ import { MemoryCaseRepository, MemoryEvidenceStore } from '../src/adapters/stora
 import { WebSearch } from '../src/adapters/webSearch';
 import { Messenger } from '../src/adapters/whatsapp';
 import { QuoteCallService } from '../src/app/calls';
-import { Limits, ProcurementService } from '../src/app/procurement';
+import { DirectoryMerchant, Limits, ProcurementService } from '../src/app/procurement';
 import { AppError } from '../src/errors';
 import { SearchResult } from '../src/interpretation/extractors';
 import { ExtractRequest, ExtractResult, StructuredLlm } from '../src/interpretation/llm';
@@ -34,6 +34,14 @@ export class RecordingMessenger implements Messenger {
     if (this.fail) throw new AppError('NOT_CONFIGURED', 'Your WhatsApp is not linked', 'Open WhatsApp settings and link your number');
     this.sent.push({ tenantId, to, text });
     return `wamid.${this.sent.length}`;
+  }
+  /** Numbers listed here are reported as not on WhatsApp; checks fail while \ail\ is set. */
+  notOnWhatsApp = new Set<string>();
+  checked: string[] = [];
+  async checkNumbers(_tenantId: string, numbers: readonly string[]): Promise<Record<string, boolean>> {
+    if (this.fail) throw new AppError('NOT_CONFIGURED', 'Your WhatsApp is not linked', 'Open WhatsApp settings and link your number');
+    this.checked.push(...numbers);
+    return Object.fromEntries(numbers.map((n) => [n, !this.notOnWhatsApp.has(n)]));
   }
 }
 
@@ -77,7 +85,7 @@ export class SeqIds implements IdGenerator {
   id(prefix: string): string { this.n += 1; return `${prefix}_${String(this.n).padStart(4, '0')}`; }
 }
 
-export function harness(outputs: Record<string, unknown[]>, opts: { search?: WebSearch; maps?: FakeMaps; limits?: Partial<Limits> } = {}) {
+export function harness(outputs: Record<string, unknown[]>, opts: { search?: WebSearch; maps?: FakeMaps; limits?: Partial<Limits>; directory?: DirectoryMerchant[] | null } = {}) {
   const repo = new MemoryCaseRepository();
   const store = new MemoryEvidenceStore();
   const clock = new StepClock();
@@ -86,7 +94,7 @@ export function harness(outputs: Record<string, unknown[]>, opts: { search?: Web
   const messenger = new RecordingMessenger();
   const maps = opts.maps ?? new FakeMaps();
   const provider = { name: 'omnidimension' as const, dispatch: jest.fn<Promise<DispatchResult>, [CallBrief]>().mockRejectedValue(new AppError('NOT_CONFIGURED', 'Calling agent is not configured', 'Set CALLING_PROVIDER')) } satisfies CallingProvider;
-  const svc = new ProcurementService(cases, repo, { llm, search: opts.search ?? new FakeSearch({}), maps, messenger, speech: noSpeech }, {
+  const svc = new ProcurementService(cases, repo, { llm, search: opts.search ?? new FakeSearch({}), maps, messenger, speech: noSpeech, ...(opts.directory !== undefined ? { directory: async () => opts.directory ?? null } : {}) }, {
     llmTokenBudgetPerCase: 100_000, appBaseUrl: async () => 'https://app.example.in', ...opts.limits,
   });
   const calls = new QuoteCallService(cases, repo, svc, provider, { baseUrl: async () => 'https://app.example.in', secret: async () => 'gw-secret', sleep: async () => undefined });

@@ -85,7 +85,7 @@ describe('WhatsApp gateway inbound route', () => {
     const opened = await h.cases.open({ kind: 'buyer', userId: 'someone-else' }, profile as never);
     await h.repo.putIndex('dealerPhone', '+919800000002', opened.caseId, 'dlr_1');
     expect(await h.svc.routeInbound('+919800000002', 'u1-tenant-0001')).toBeNull();
-    const ingest = jest.spyOn(h.svc, 'ingestDealerMessage').mockResolvedValue({} as never);
+    const ingest = jest.spyOn(h.svc, 'ingestDealerMessage').mockResolvedValue({ chats: {} } as never);
     const mine = await h.cases.open({ kind: 'buyer', userId: 'u1-tenant-0001' }, profile as never);
     await h.repo.putIndex('dealerPhone', '+919800000002', mine.caseId, 'dlr_9');
     const r = await post('gw-secret', { ...msg, attachment: { fileBase64: 'JVBERg==', mimeType: 'application/pdf', filename: 'q.pdf' } });

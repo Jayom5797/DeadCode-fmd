@@ -13,9 +13,10 @@ const PAGE = 5;
 interface DealerSearchResult {
   readonly center: { readonly lat: number; readonly lng: number; readonly label: string };
   readonly places: PlaceCandidate[];
+  readonly directoryConfigured: boolean;
 }
 
-const SOURCE_LABEL: Record<string, string> = { openStreetMap: 'OpenStreetMap', googlePlaces: 'Google Maps', buyer: 'Added by you' };
+const SOURCE_LABEL: Record<string, string> = { openStreetMap: 'OpenStreetMap', googlePlaces: 'Google Maps', buyer: 'Added by you', directory: 'Merchant directory', webSearch: 'Found on the web' };
 
 /** Normalises an Indian or international phone number to E.164; null when it is not a plausible number. */
 function toE164(raw: string): string | null {
@@ -35,11 +36,15 @@ export function DealersStep({ view, caseId, reload, goTo }: StepProps) {
   // Phones show PAGE results at a time ("Show more"); desktop always shows the full list (CSS-only hiding).
   const [shown, setShown] = useState(PAGE);
   const search = useAction(async () => { setFound(await api.post<DealerSearchResult>(`/cases/${caseId}/dealers/search`, { radiusKm: radius })); setPhones({}); setShown(PAGE); });
+  const [web, setWeb] = useState<PlaceCandidate[] | null>(null);
+  const searchWeb = useAction(async () => { const r = await api.post<{ places: PlaceCandidate[] }>(`/cases/${caseId}/dealers/search-web`, {}); setWeb(r.places); setShown(PAGE); });
+  const checkWa = useAction(async () => { await api.post(`/cases/${caseId}/dealers/whatsapp-check`, {}); await reload(); });
   const add = useAction(async (body: object) => { await api.post(`/cases/${caseId}/dealers`, body); await reload(); });
   const remove = useAction(async (dealerId: string) => { await api.del(`/cases/${caseId}/dealers/${dealerId}`); await reload(); });
 
   if (!req) return <section className={s.panel}><div className={s.empty}>Confirm the specification first. <button className={`${s.btn} ${s.sm}`} onClick={() => goTo(1)}>Go to specifications</button></div></section>;
   const dealers = Object.values(st.dealers);
+  const results = [...(found?.places ?? []), ...(web ?? [])];
 
   return (
     <>
@@ -52,21 +57,23 @@ export function DealersStep({ view, caseId, reload, goTo }: StepProps) {
             <label className={s.small} htmlFor="rad">Hardware and building-supply shops within</label>
             <select id="rad" className={s.input} style={{ maxWidth: 110 }} value={radius} onChange={(e) => setRadius(Number(e.target.value))}>{[5, 10, 25, 50].map((r) => <option key={r} value={r}>{r} km</option>)}</select>
             <button className={s.btn} disabled={search.busy}>{search.busy ? 'Searching…' : 'Search nearby'}</button>
+            <button type="button" className={`${s.btn} ${s.sec}`} disabled={searchWeb.busy} onClick={() => void searchWeb.run()}>{searchWeb.busy ? 'Searching the web…' : 'Search the web for dealers'}</button>
             {!st.buyer.location && <span className={`${s.small} ${s.muted}`}>Shop location was not shared, so the search centres on {st.buyer.city}.</span>}
           </form>
         )}
         <ErrorBox error={search.error} />
-        {found && (
-          found.places.length === 0 ? <div className={s.empty}>No new shops found near {found.center.label}. Try a wider radius or add dealers you know below.</div> : (
+        <ErrorBox error={searchWeb.error} />
+        {(found || web) && (
+          results.length === 0 ? <div className={s.empty}>No new dealers found{found ? ` near ${found.center.label}` : ' on the web'}. Try a wider radius, search the web, or add dealers you know below.</div> : (
             <>
               <p className={`${s.small} ${s.muted}`}>
-                {found.places.length} shops near {found.center.label}. Most map entries have no phone number listed; type the shop's WhatsApp number if you know it, or add it without one and fill it in later.
+                {results.length} dealers{found ? ` near ${found.center.label}` : ''}.{found && !found.directoryConfigured ? ' Merchant directory is not set up.' : ''} Web results link to the page each number came from. Most map entries have no phone number; type the WhatsApp number if you know it, or add the shop without one.
               </p>
               <div className={`${s.tblWrap} ${s.cardsWrap} ${s.dealerCards}`}>
                 <table className={s.tbl}>
                   <thead><tr><th>Shop</th><th>Type</th><th className={s.num}>Distance</th><th>Phone</th><th>City / state</th><th /></tr></thead>
                   <tbody>
-                    {found.places.map((p, i) => {
+                    {results.map((p, i) => {
                       const typed = phones[p.placeId] ?? '';
                       const phone = p.phoneE164 ?? (typed.trim() ? toE164(typed) : null);
                       const badPhone = !p.phoneE164 && typed.trim() !== '' && phone === null;
@@ -76,9 +83,9 @@ export function DealersStep({ view, caseId, reload, goTo }: StepProps) {
                             <span className={s.dAvatar} aria-hidden="true">{p.name.trim().charAt(0).toUpperCase() || '?'}</span>
                             <strong className={s.dName}>{p.name}</strong>
                             {p.address && <div className={`${s.small} ${s.muted} ${s.dAddr}`}>{p.address}</div>}
-                            {p.mapsUri && <a className={`${s.small} ${s.dMap}`} href={p.mapsUri} target="_blank" rel="noreferrer noopener">View on map</a>}
+                            {p.mapsUri && <a className={`${s.small} ${s.dMap}`} href={p.mapsUri} target="_blank" rel="noreferrer noopener">{p.source === 'webSearch' ? 'Source page' : 'View on map'}</a>}
                           </td>
-                          <td className={s.dType}><span className={s.dChip}>{p.kind}</span></td>
+                          <td className={s.dType}><span className={s.dChip}>{p.source === 'directory' ? `Directory · prefers ${p.channel === 'call' ? 'call' : 'WhatsApp'}` : p.kind}</span></td>
                           <td className={`${s.num} ${s.dDist}`}><span className={s.dDistPill}>{p.distanceKm === null ? '?' : `${p.distanceKm.toFixed(1)} km`}</span></td>
                           <td className={s.dPhone}>
                             {p.phoneE164 ? <span className={s.dPhoneNum}>{p.phoneE164}</span> : (
@@ -87,17 +94,17 @@ export function DealersStep({ view, caseId, reload, goTo }: StepProps) {
                             {badPhone && <div className={`${s.small}`}><Tag kind="warn">not a valid number</Tag></div>}
                           </td>
                           <td className={`${s.dCity} ${s.small}`}>{[p.city, p.stateName].filter(Boolean).join(', ') || 'Location not listed'}</td>
-                          <td className={s.dAdd}><button className={`${s.btn} ${s.sm}`} disabled={add.busy || badPhone} onClick={() => void add.run({ name: p.name, city: p.city ?? st.buyer.city, stateCode: null, stateName: p.stateName, phoneE164: phone, address: p.address || null, source: 'openStreetMap', sourceRef: p.placeId, location: p.location })}><IconPlus />Add</button></td>
+                          <td className={s.dAdd}><button className={`${s.btn} ${s.sm}`} disabled={add.busy || badPhone} onClick={() => void add.run({ name: p.name, city: p.city ?? st.buyer.city, stateCode: null, stateName: p.stateName, phoneE164: phone, address: p.address || null, source: p.source ?? 'openStreetMap', sourceRef: p.source === 'webSearch' ? p.mapsUri : p.placeId, location: p.location, preferredChannel: p.channel ?? null })}><IconPlus />Add</button></td>
                         </tr>
                       );
                     })}
                   </tbody>
                 </table>
               </div>
-              {found.places.length > shown && (
+              {results.length > shown && (
                 <div className={`${s.loadMore} ${s.phoneOnly}`}>
-                  <span className={`${s.small} ${s.muted}`}>Showing {shown} of {found.places.length}</span>
-                  <button className={`${s.btn} ${s.sec}`} onClick={() => setShown(shown + PAGE)}>Show {Math.min(PAGE, found.places.length - shown)} more</button>
+                  <span className={`${s.small} ${s.muted}`}>Showing {shown} of {results.length}</span>
+                  <button className={`${s.btn} ${s.sec}`} onClick={() => setShown(shown + PAGE)}>Show {Math.min(PAGE, results.length - shown)} more</button>
                 </div>
               )}
               <p className={`${s.small} ${s.muted}`}>Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer noopener">OpenStreetMap contributors</a>.</p>
@@ -116,11 +123,20 @@ export function DealersStep({ view, caseId, reload, goTo }: StepProps) {
           {dealers.map((d) => (
             <li key={d.dealerId}>
               <strong>{d.name}</strong> · {d.city} (GST state {d.stateCode}) · {d.phoneE164 ?? <Tag kind="warn">no phone</Tag>} · <Tag kind="gray">{SOURCE_LABEL[d.source] ?? d.source}</Tag>
+              {d.phoneE164 && <> <Tag kind={d.onWhatsApp ? 'ok' : d.onWhatsApp === false ? 'gray' : 'warn'}>{d.onWhatsApp ? 'On WhatsApp' : d.onWhatsApp === false ? 'Not on WhatsApp' : 'WhatsApp not checked'}</Tag></>}
+              {d.preferredChannel && <> <Tag kind="info">Prefers {d.preferredChannel === 'call' ? 'a call' : 'WhatsApp chat'}</Tag></>}
               <div className={`${s.small} ${s.muted}`}>{d.location ? `Location for transport: ${d.locationLabel ?? 'map position'}` : 'Location unknown: transport cannot be estimated; the call agent asks where the dealer dispatches from.'}</div>
               {editable && !st.quotes.some((q) => q.dealer.dealerId === d.dealerId) && <> <button className={`${s.btn} ${s.sec} ${s.sm}`} onClick={() => void remove.run(d.dealerId)}>Remove</button></>}
             </li>
           ))}
         </ul>
+        {editable && dealers.some((d) => d.phoneE164 && (d.onWhatsApp === null || d.onWhatsApp === undefined)) && (
+          <div className={s.actions}>
+            <button className={`${s.btn} ${s.sec} ${s.sm}`} disabled={checkWa.busy} onClick={() => void checkWa.run()}>{checkWa.busy ? 'Checking…' : 'Check WhatsApp'}</button>
+            <span className={`${s.small} ${s.muted}`}>Looks up the numbers through your linked WhatsApp. No message is sent.</span>
+          </div>
+        )}
+        <ErrorBox error={checkWa.error} />
         <ErrorBox error={remove.error} />
       </section>
 
