@@ -68,6 +68,11 @@ export class BackendFunction extends Construct {
         SSM_TAVILY_KEY: ssmPath(t, 'tavily-api-key'),
         SSM_GOOGLE_MAPS_KEY: ssmPath(t, 'google-maps-api-key'),
         SSM_SARVAM_KEY: ssmPath(t, 'sarvam-api-key'),
+        // Calling agent (docs/CALLING_SETUP.md): accounts list and keys live in SSM, so accounts are added without a deploy.
+        CALLING_PROVIDER: t.callingProvider,
+        SSM_OMNIDIM_ACCOUNTS: ssmPath(t, 'omnidim-accounts'),
+        SSM_TWILIO_AUTH_TOKEN: ssmPath(t, 'twilio-auth-token'),
+        ...(t.twilio ? { TWILIO_ACCOUNT_SID: t.twilio.accountSid, TWILIO_PHONE_NUMBER: t.twilio.phoneNumber } : {}),
         GATEWAY_SECRET_ARN: this.props.gatewaySecret.secretArn,
 
       },

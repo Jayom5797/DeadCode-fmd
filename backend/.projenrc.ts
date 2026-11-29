@@ -18,6 +18,8 @@ const project = new typescript.TypeScriptProject({
   deps: [
     'zod@^4',
     '@findmydeal/core@file:../core',
+    // Twilio fallback calling provider (official SDK: calls.create, webhook signature validation).
+    'twilio@^6.3.1',
     `@aws-sdk/client-bedrock-runtime@${SDK}`,
     `@aws-sdk/client-dynamodb@${SDK}`,
     `@aws-sdk/lib-dynamodb@${SDK}`,
@@ -25,7 +27,8 @@ const project = new typescript.TypeScriptProject({
     `@aws-sdk/client-secrets-manager@${SDK}`,
     `@aws-sdk/client-ssm@${SDK}`,
   ],
-  devDeps: ['@types/aws-lambda'],
+  // jsonwebtoken types are referenced by twilio's declarations.
+  devDeps: ['@types/aws-lambda', '@types/jsonwebtoken'],
   tsconfig: { compilerOptions: { target: 'ES2022', lib: ['es2022', 'dom'] } },
   jestOptions: {
     // The end-to-end scenario replays and re-hashes the ledger on every step; allow 2 minutes.

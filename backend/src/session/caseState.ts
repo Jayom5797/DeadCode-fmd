@@ -1,7 +1,7 @@
 import { Claim, normalizeSpecValue, Quote, Requirement, SpecAttribute, Unit } from '@findmydeal/core';
 import { z } from 'zod';
 import { AppError } from '../errors';
-import { Actor, BuyerProfile, CaseDealer, CaseEvent, ChecklistSpec, Evidence, ExtractedItem, Mandate } from './events';
+import { Actor, BuyerProfile, CallStatus, CaseDealer, CaseEvent, ChecklistSpec, Evidence, ExtractedItem, Mandate, ReportedQuote, TERMINAL_CALL_STATUSES } from './events';
 
 export type UnitT = z.infer<typeof Unit>;
 
@@ -33,6 +33,23 @@ export interface OutreachState {
   readonly lastError?: string;
 }
 
+export interface QuoteCall {
+  readonly quoteCallId: string;
+  readonly dealerId: string;
+  readonly provider: 'omnidimension' | 'twilio';
+  readonly language: 'hi' | 'mr' | 'en';
+  readonly account: string | null;
+  readonly externalCallId: string | null;
+  readonly providerCallIds: readonly string[];
+  readonly status: CallStatus;
+  readonly reported: ReportedQuote | null;
+  readonly recordingUrl: string | null;
+  readonly transcriptEvidenceId: string | null;
+  readonly payloadEvidenceIds: readonly string[];
+  readonly reason: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
 export interface AgreementState {
   readonly agreementId: string;
   readonly quoteId: string;
@@ -61,6 +78,7 @@ export interface CaseState {
   readonly followups: Readonly<Record<string, readonly string[]>>;
   readonly confirmations: Readonly<Record<string, { readonly quoteId: string; readonly code: string; readonly evidenceId: string }>>;
   readonly counterRounds: Readonly<Record<string, number>>;
+  readonly calls: Readonly<Record<string, QuoteCall>>;
   readonly quotes: readonly Quote[];
   readonly claims: readonly Claim[];
   readonly payees: Readonly<Record<string, { upiId: string; evidenceId: string }>>;
@@ -182,6 +200,7 @@ export function initialState(caseId: string, at: string, ownerId: string, buyer:
     followups: {},
     confirmations: {},
     counterRounds: {},
+    calls: {},
     quotes: [],
     claims: [],
     payees: {},
@@ -439,6 +458,65 @@ export function applyEvent(prev: CaseState | null, caseId: string, at: string, a
       if (!s.followups[ev.dealerId]) throw bad('Nothing to follow up with this dealer');
       return s;
 
+    case 'call.queued':
+      requireStatus(s, QUOTING, 'place a call');
+      if (!s.dealers[ev.dealerId]) throw bad('Unknown dealer', { dealerId: ev.dealerId });
+      if (s.calls[ev.quoteCallId]) throw bad('Duplicate call id');
+      return {
+        ...s,
+        calls: {
+          ...s.calls,
+          [ev.quoteCallId]: {
+            quoteCallId: ev.quoteCallId,
+            dealerId: ev.dealerId,
+            provider: ev.provider,
+            language: ev.language,
+            account: null,
+            externalCallId: null,
+            providerCallIds: [],
+            status: 'queued',
+            reported: null,
+            recordingUrl: null,
+            transcriptEvidenceId: null,
+            payloadEvidenceIds: [],
+            reason: null,
+            createdAt: at,
+            updatedAt: at,
+          },
+        },
+      };
+
+    case 'call.dispatched': {
+      const call = s.calls[ev.quoteCallId];
+      if (!call) throw bad('Unknown call', { quoteCallId: ev.quoteCallId });
+      return { ...s, calls: { ...s.calls, [ev.quoteCallId]: { ...call, externalCallId: ev.externalCallId, account: ev.account, updatedAt: at } } };
+    }
+
+    case 'call.updated': {
+      const call = s.calls[ev.quoteCallId];
+      if (!call) throw bad('Unknown call', { quoteCallId: ev.quoteCallId });
+      if (ev.transcriptEvidenceId) requireEvidence(s, ev.transcriptEvidenceId);
+      if (ev.payloadEvidenceId) requireEvidence(s, ev.payloadEvidenceId);
+      // A late "ringing" after "completed" must not reopen a finished call.
+      const status = TERMINAL_CALL_STATUSES.includes(call.status) && !TERMINAL_CALL_STATUSES.includes(ev.status) ? call.status : ev.status;
+      return {
+        ...s,
+        calls: {
+          ...s.calls,
+          [ev.quoteCallId]: {
+            ...call,
+            status,
+            providerCallIds: ev.providerCallId ? [...new Set([...call.providerCallIds, ev.providerCallId])] : call.providerCallIds,
+            reported: ev.reported ?? call.reported,
+            recordingUrl: ev.recordingUrl ?? call.recordingUrl,
+            transcriptEvidenceId: ev.transcriptEvidenceId ?? call.transcriptEvidenceId,
+            payloadEvidenceIds: ev.payloadEvidenceId ? [...call.payloadEvidenceIds, ev.payloadEvidenceId] : call.payloadEvidenceIds,
+            reason: ev.reason ?? call.reason,
+            updatedAt: at,
+          },
+        },
+      };
+    }
     case 'payee.recorded':
       requireEvidence(s, ev.evidenceId);
       if (!s.dealers[ev.dealerId]) throw bad('Unknown dealer', { dealerId: ev.dealerId });

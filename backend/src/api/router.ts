@@ -2,7 +2,9 @@ import { timingSafeEqual } from 'node:crypto';
 import { Unit, verifyChain } from '@findmydeal/core';
 import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyResultV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
 import { z } from 'zod';
+import { TwilioProvider } from '../adapters/calling';
 import { GatewayInbound } from '../adapters/whatsapp';
+import { QuoteCallService } from '../app/calls';
 import { ProcurementService } from '../app/procurement';
 import { AppError } from '../errors';
 import { CaseService } from '../session/caseService';
@@ -10,7 +12,10 @@ import { Actor, BuyerProfile, Mandate } from '../session/events';
 
 type Event = APIGatewayProxyEventV2WithJWTAuthorizer;
 type Handler = (ctx: Ctx) => Promise<unknown>;
-interface Ctx { readonly params: Record<string, string>; readonly body: unknown; readonly actor: Actor; readonly event: Event }
+interface Ctx { readonly params: Record<string, string>; readonly body: unknown; readonly actor: Actor; readonly event: Event; readonly query: Record<string, string | undefined> }
+
+/** Non-JSON response (TwiML for Twilio). */
+export class RawResponse { constructor(public readonly contentType: string, public readonly body: string) {} }
 interface Route { readonly method: string; readonly pattern: RegExp; readonly keys: string[]; readonly handler: Handler; readonly access: Access }
 type Access = 'buyer' | 'public' | 'internal';
 
@@ -26,7 +31,7 @@ const parse = <T>(schema: z.ZodType<T>, v: unknown): T => {
 };
 
 /** internalSecret: shared with the WhatsApp gateway for /internal/* calls. */
-export function createRouter(svc: ProcurementService, cases: CaseService, internalSecret: () => Promise<string>) {
+export function createRouter(svc: ProcurementService, cases: CaseService, internalSecret: () => Promise<string>, calls?: CallsWiring) {
   const routes: Route[] = [];
   const add = (method: string, path: string, handler: Handler, access: Access = 'buyer'): void => {
     const keys: string[] = [];
@@ -121,9 +126,31 @@ export function createRouter(svc: ProcurementService, cases: CaseService, intern
   // Phase 4
   add('POST', '/cases/{caseId}/dealers/{dealerId}/calls', ({ actor, params, body }) =>
     svc.ingestCallTranscript(params.caseId, actor, params.dealerId, parse(z.object({ transcript: z.string().min(20).max(20000) }), body).transcript));
+  // Outbound quote calls (docs/CALLING_SETUP.md)
+  const lang = z.enum(['hi', 'mr', 'en']).default('hi');
+  const needCalls = (): CallsWiring => { if (!calls) throw new AppError('NOT_CONFIGURED', 'Calling is not configured', 'Set CALLING_PROVIDER (docs/CALLING_SETUP.md)'); return calls; };
   add('POST', '/cases/{caseId}/dealers/{dealerId}/call', ({ actor, params, body }) =>
-    svc.startCall(params.caseId, actor, params.dealerId, parse(z.object({ language: z.enum(['hi', 'mr', 'en']) }), body).language));
-  add('POST', '/cases/{caseId}/dealers/{dealerId}/confirmation', ({ actor, params }) => svc.requestConfirmation(params.caseId, actor, params.dealerId));
+    needCalls().service.call(params.caseId, actor, params.dealerId, parse(z.object({ language: lang }), body ?? {}).language));
+  add('POST', '/quotes/call', ({ actor, body }) => {
+    const b = parse(z.object({ procurement_request_id: z.string().min(1), dealer_id: z.string().min(1), language: lang }), body);
+    return needCalls().service.call(b.procurement_request_id, actor, b.dealer_id, b.language);
+  });
+  add('POST', '/quotes/call-bulk', ({ actor, body }) => {
+    const b = parse(z.object({ procurement_request_id: z.string().min(1), dealer_ids: z.array(z.string().min(1)).min(1).max(20), language: lang }), body);
+    return needCalls().service.callBulk(b.procurement_request_id, actor, b.dealer_ids, b.language);
+  });
+  add('POST', '/webhooks/omnidimension', ({ query, body }) => needCalls().service.omniWebhook(query.token, body), 'public');
+  const twilioReq = async (event: Event, query: Record<string, string | undefined>, body: unknown) => {
+    const c = needCalls();
+    if (!c.twilio) throw new AppError('NOT_CONFIGURED', 'Twilio is not configured', 'Set TWILIO_ACCOUNT_SID and TWILIO_PHONE_NUMBER');
+    const base = (await c.baseUrl()).replace(/\/$/, '');
+    const url = `${base}${event.rawPath}${event.rawQueryString ? `?${event.rawQueryString}` : ''}`;
+    const params = Object.fromEntries(Object.entries((body ?? {}) as Record<string, unknown>).map(([k, v]) => [k, String(v)]));
+    return { provider: c.twilio, req: { url, signature: event.headers?.['x-twilio-signature'], params, query } };
+  };
+  add('POST', '/webhooks/twilio/twiml', async ({ event, query, body }) => { const t = await twilioReq(event, query, body); return new RawResponse('text/xml', await needCalls().service.twilioTwiml(t.provider, t.req)); }, 'public');
+  add('POST', '/webhooks/twilio/gather', async ({ event, query, body }) => { const t = await twilioReq(event, query, body); return new RawResponse('text/xml', await needCalls().service.twilioGather(t.provider, t.req)); }, 'public');
+  add('POST', '/webhooks/twilio/status', async ({ event, query, body }) => { const t = await twilioReq(event, query, body); return needCalls().service.twilioStatus(t.provider, t.req); }, 'public'); add('POST', '/cases/{caseId}/dealers/{dealerId}/confirmation', ({ actor, params }) => svc.requestConfirmation(params.caseId, actor, params.dealerId));
   add('GET', '/cases/{caseId}/dealers/{dealerId}/negotiation', ({ actor, params }) => svc.negotiationPlan(params.caseId, actor, params.dealerId));
   add('POST', '/cases/{caseId}/dealers/{dealerId}/counter', ({ actor, params }) => svc.sendCounterOffer(params.caseId, actor, params.dealerId));
 
@@ -166,8 +193,12 @@ export function createRouter(svc: ProcurementService, cases: CaseService, intern
       const raw = event.body ? (event.isBase64Encoded ? Buffer.from(event.body, 'base64').toString('utf8') : event.body) : undefined;
       if (raw && raw.length > MAX_BODY_BYTES) throw new AppError('VALIDATION', 'Request body too large', 'Use a smaller file');
       let body: unknown;
-      try { body = raw ? JSON.parse(raw) : undefined; } catch { throw new AppError('VALIDATION', 'Body is not valid JSON', 'Send JSON'); }
-      return json(200, await route.handler({ params, body, actor, event }));
+      const contentType = (event.headers?.['content-type'] ?? '').toLowerCase();
+      if (raw && contentType.startsWith('application/x-www-form-urlencoded')) {body = Object.fromEntries(new URLSearchParams(raw));} else { try { body = raw ? JSON.parse(raw) : undefined; } catch { throw new AppError('VALIDATION', 'Body is not valid JSON', 'Send JSON'); } }
+      const query = (event.queryStringParameters ?? {}) as Record<string, string | undefined>;
+      const result = await route.handler({ params, body, actor, event, query });
+      if (result instanceof RawResponse) return { statusCode: 200, headers: { 'content-type': result.contentType, 'cache-control': 'no-store' }, body: result.body };
+      return json(200, result);
     } catch (e) {
       if (e instanceof AppError) return json(e.httpStatus, { error: { code: e.code, message: e.message, action: e.action, details: e.details } });
       if (e instanceof z.ZodError) return json(400, { error: { code: 'VALIDATION', message: 'Invalid data', action: 'Correct the input', details: { issues: e.issues } } });
@@ -181,6 +212,9 @@ export function createRouter(svc: ProcurementService, cases: CaseService, intern
   }
 }
 export type ApiHandler = ReturnType<typeof createRouter>;
+
+/** Calling wiring: the service, the Twilio provider (for signature checks), and the public URL (for exact webhook URLs). */
+export interface CallsWiring { readonly service: QuoteCallService; readonly twilio: TwilioProvider | null; readonly baseUrl: () => Promise<string> }
 
 async function requireSecret(event: Event, secret: () => Promise<string>): Promise<void> {
   const given = Buffer.from(event.headers?.['x-fmd-gateway-secret'] ?? '');

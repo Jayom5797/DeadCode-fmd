@@ -1,9 +1,10 @@
+import { CallBrief, CallingProvider, DispatchResult } from '../src/adapters/calling';
 import { Maps, PlaceCandidate } from '../src/adapters/maps';
 import { SpeechToText } from '../src/adapters/speech';
 import { MemoryCaseRepository, MemoryEvidenceStore } from '../src/adapters/storage';
-import { CallRequest } from '../src/adapters/telephony';
 import { WebSearch } from '../src/adapters/webSearch';
 import { Messenger } from '../src/adapters/whatsapp';
+import { QuoteCallService } from '../src/app/calls';
 import { Limits, ProcurementService } from '../src/app/procurement';
 import { AppError } from '../src/errors';
 import { SearchResult } from '../src/interpretation/extractors';
@@ -73,9 +74,10 @@ export function harness(outputs: Record<string, unknown[]>, opts: { search?: Web
   const llm = new ScriptedLlm(outputs);
   const messenger = new RecordingMessenger();
   const maps = opts.maps ?? new FakeMaps();
-  const telephony = { startCall: jest.fn<Promise<{ callId: string }>, [CallRequest]>().mockRejectedValue(new AppError('NOT_CONFIGURED', 'Calling agent telephony is not configured', 'Choose a provider')) };
-  const svc = new ProcurementService(cases, repo, { llm, search: opts.search ?? new FakeSearch({}), maps, messenger, speech: noSpeech, telephony }, {
+  const provider = { name: 'omnidimension' as const, dispatch: jest.fn<Promise<DispatchResult>, [CallBrief]>().mockRejectedValue(new AppError('NOT_CONFIGURED', 'Calling agent is not configured', 'Set CALLING_PROVIDER')) } satisfies CallingProvider;
+  const svc = new ProcurementService(cases, repo, { llm, search: opts.search ?? new FakeSearch({}), maps, messenger, speech: noSpeech }, {
     llmTokenBudgetPerCase: 100_000, appBaseUrl: async () => 'https://app.example.in', ...opts.limits,
   });
-  return { repo, store, cases, llm, messenger, maps, svc, clock, telephony };
+  const calls = new QuoteCallService(cases, repo, svc, provider, { baseUrl: async () => 'https://app.example.in', secret: async () => 'gw-secret', sleep: async () => undefined });
+  return { repo, store, cases, llm, messenger, maps, svc, clock, provider, calls };
 }

@@ -3,7 +3,6 @@ import {
 } from '@findmydeal/core';
 import { Maps, PlaceCandidate, stateCodeFor } from '../adapters/maps';
 import { SpeechToText, Transcription } from '../adapters/speech';
-import { Telephony } from '../adapters/telephony';
 import { WebSearch } from '../adapters/webSearch';
 import { GatewayInbound, Messenger } from '../adapters/whatsapp';
 import { AppError } from '../errors';
@@ -12,7 +11,6 @@ import {
 } from '../interpretation/extractors';
 import { ContentPart, ExtractResult, StructuredLlm } from '../interpretation/llm';
 import { agreementHash, describePayment, renderAgreement } from '../planning/agreement';
-import { buildCallScript, callDisclosure } from '../planning/callScript';
 import { estimateFreight } from '../planning/freight';
 import { nextNegotiationAction, NegotiationAction } from '../planning/negotiation';
 import { checkOtp, generateOtp, generateToken, OTP_TTL_MS, otpHash, tokenHash } from '../planning/otp';
@@ -30,7 +28,6 @@ export interface Integrations {
   readonly maps: Maps;
   readonly messenger: Messenger;
   readonly speech: SpeechToText;
-  readonly telephony: Telephony;
 }
 
 export interface Limits {
@@ -399,29 +396,6 @@ export class ProcurementService {
     return this.cases.dispatch(caseId, actor, events);
   }
 
-  /**
-   * Places an AI call to one dealer. Buyer-initiated per dealer, allowed only when the mandate
-   * permits calls. The transcript comes back through ingestCallTranscript; the resulting quote stays
-   * "unconfirmed" until the dealer confirms it in writing.
-   */
-  async startCall(caseId: string, actor: Actor, dealerId: string, language: 'hi' | 'mr' | 'en'): Promise<CaseState> {
-    let state = await this.cases.get(caseId, actor);
-    const req = this.requireRequirement(state);
-    const dealer = state.dealers[dealerId];
-    if (!dealer) throw new AppError('NOT_FOUND', 'Unknown dealer', 'Add the dealer first');
-    state = await this.cases.dispatch(caseId, actor, [{ type: 'outreach.approved', dealerIds: [dealerId], channel: 'call' }]);
-    const script = buildCallScript(req, state.mandate!, language);
-    const disclosure = callDisclosure(state.buyer.businessName, language);
-    try {
-      const { callId } = await this.x.telephony.startCall({ toE164: dealer.phoneE164!, disclosure, script, callbackRef: `${caseId}:${dealerId}` });
-      const ev = await this.cases.storeTextEvidence(caseId, 'outboundMessage', `AI call to ${dealer.name} (${callId})`, `${disclosure}\n\n${script.items.map((i) => i.description).join('\n')}`, { dealerId });
-      return await this.cases.dispatch(caseId, actor, [ev, { type: 'outreach.sent', dealerId, channel: 'call', messageId: callId, evidenceId: ev.evidence.evidenceId }]);
-    } catch (e) {
-      const reason = e instanceof AppError ? `${e.message}. ${e.action}` : (e as Error).message;
-      return this.cases.dispatch(caseId, actor, [{ type: 'outreach.failed', dealerId, reason }]);
-    }
-  }
-
   /** Sends a verbal quote back to the dealer for written confirmation. Buyer-initiated. */
   async requestConfirmation(caseId: string, actor: Actor, dealerId: string): Promise<CaseState> {
     const state = await this.cases.get(caseId, actor);
@@ -747,7 +721,7 @@ export function rfqParams(state: CaseState, req: Requirement): string[] {
 }
 
 export function renderRfq(p: readonly string[]): string {
-  return `Namaste, this is FindMyDeal, an AI assistant requesting a quotation on behalf of ${p[0]}. Required: ${p[1]}. Delivery to ${p[2]}. Please reply with price per piece, whether GST is extra${p[3] ? `, the HSN code and GST rate` : ''}, transport charges, delivery days and payment terms.`;
+  return `Namaste, this is FindMyDeal, an AI assistant requesting a quotation on behalf of ${p[0]}. Required: ${p[1]}. Delivery to ${p[2]}. Please reply with price per piece, whether GST is extra${p[3] ? ', the HSN code and GST rate' : ''}, transport charges, delivery days and payment terms.`;
 }
 
 export function confirmationText(state: CaseState, req: Requirement, q: Quote, code: string): string {

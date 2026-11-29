@@ -3,11 +3,25 @@ import { api, toBase64 } from '../../api';
 import { navigate } from '../../App';
 import { ErrorBox, EvidenceButton, Tag, useAction } from '../../components';
 import { inr } from '../../format';
-import type { CaseDealer, Quote } from '../../types';
+import type { CaseDealer, Quote, QuoteCall } from '../../types';
 import s from '../../ui.module.css';
 import type { StepProps } from '../Workspace';
 
 interface Preview { dealerId: string; text: string }
+
+/** How often an open call is re-checked; results arrive by webhook when the call ends. */
+const CALL_POLL_MS = 10_000;
+const TERMINAL: readonly string[] = ['completed', 'failed', 'no_answer', 'voicemail'];
+
+function CallBadge({ c }: { c: QuoteCall }) {
+  if (c.status === 'completed' && c.reported?.unitPricePaise) return <Tag kind="ok">Quote received: {inr(c.reported.unitPricePaise)}/unit</Tag>;
+  const map: Record<string, [string, 'ok' | 'warn' | 'bad' | 'info' | 'gray']> = {
+    queued: ['Queued', 'gray'], ringing: ['Calling…', 'info'], in_progress: ['Calling…', 'info'], completed: ['Call completed', 'ok'],
+    failed: ['Failed', 'bad'], no_answer: ['No answer', 'warn'], voicemail: ['Voicemail', 'warn'],
+  };
+  const [label, kind] = map[c.status] ?? [c.status, 'gray'];
+  return <Tag kind={kind}>{label}</Tag>;
+}
 interface PlanItem { lineId: string; dealerPricePaise: number; action: { kind: 'accept' | 'counter' | 'walkAway'; pricePaise?: number; round?: number; reason?: string } }
 
 export function QuotesStep({ view, caseId, reload, goTo }: StepProps) {
@@ -18,6 +32,12 @@ export function QuotesStep({ view, caseId, reload, goTo }: StepProps) {
   const loadPreview = useAction(async () => setPreview(await api.get<Preview[]>(`/cases/${caseId}/outreach/preview`)));
   useEffect(() => { if (st.requirement) void loadPreview.run(); }, [caseId]);
   const approve = useAction(async () => { await api.post(`/cases/${caseId}/outreach/approve`, { dealerIds: [...chosen] }); setChosen(new Set()); await reload(); });
+  const [callNote, setCallNote] = useState<string | null>(null);
+  const callAll = useAction(async () => {
+    const r = await api.post<{ initiated: number; failed: number; calls: { dealer_id: string; error?: string; reason?: string | null }[] }>('/quotes/call-bulk', { procurement_request_id: caseId, dealer_ids: [...chosen], language: 'hi' });
+    setCallNote(`Calls started: ${r.initiated}. Failed: ${r.failed}.${r.calls.filter((x) => x.error ?? x.reason).map((x) => ` ${st.dealers[x.dealer_id]?.name ?? x.dealer_id}: ${x.error ?? x.reason}`).join('')}`);
+    await reload();
+  });
 
   if (!st.requirement) return <section className={s.panel}><div className={s.empty}>Confirm the specification first.</div></section>;
   const dealers = Object.values(st.dealers);
@@ -41,8 +61,13 @@ export function QuotesStep({ view, caseId, reload, goTo }: StepProps) {
                 </label>
               ))}
             </div>
-            <div className={s.actions}><button className={s.btn} disabled={!chosen.size || approve.busy} onClick={() => void approve.run()}>{approve.busy ? 'Sending…' : `Send to ${chosen.size} dealer(s)`}</button></div>
+            <div className={s.actions}>
+              <button className={s.btn} disabled={!chosen.size || approve.busy} onClick={() => void approve.run()}>{approve.busy ? 'Sending…' : `Send to ${chosen.size} dealer(s)`}</button>
+              {st.mandate.allowCalls && <button className={`${s.btn} ${s.sec}`} disabled={!chosen.size || chosen.size > 5 || callAll.busy} onClick={() => { if (window.confirm(`Call ${chosen.size} dealer(s) now, one after another? Each call says it is an AI assistant calling for you and is recorded.`)) void callAll.run(); }}>{callAll.busy ? 'Calling…' : 'Call all selected (Hindi)'}</button>}
+            </div>
+            {callNote && <div className={`${s.alert} ${s.alertInfo}`}>{callNote}</div>}
             <ErrorBox error={approve.error} />
+            <ErrorBox error={callAll.error} />
           </div>
         )}
         <ErrorBox error={loadPreview.error} />
@@ -63,6 +88,13 @@ function DealerCard({ dealer, view, caseId, reload, editable }: { dealer: CaseDe
   const pendingConf = st.confirmations[dealer.dealerId];
   const req = st.requirement!;
   const messages = Object.values(st.evidence).filter((e) => e.dealerId === dealer.dealerId).sort((a, b) => a.at.localeCompare(b.at));
+  const dealerCalls = Object.values(st.calls).filter((c) => c.dealerId === dealer.dealerId).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const activeCall = dealerCalls.some((c) => !TERMINAL.includes(c.status));
+  useEffect(() => {
+    if (!activeCall) return undefined;
+    const t = setInterval(() => { void reload(); }, CALL_POLL_MS);
+    return () => clearInterval(t);
+  }, [activeCall]);
 
   const [text, setText] = useState('');
   const [file, setFile] = useState<File | null>(null);
@@ -111,14 +143,43 @@ function DealerCard({ dealer, view, caseId, reload, editable }: { dealer: CaseDe
       )}
       {editable && st.mandate?.allowCalls && dealer.phoneE164 && (
         <div className={s.actions}>
-          <span className={s.small}>AI phone call in</span>
+          <span className={s.small}>Call for quote in</span>
           {(['hi', 'mr', 'en'] as const).map((lang) => (
-            <button key={lang} className={`${s.btn} ${s.sec} ${s.sm}`} disabled={act.busy}
-              onClick={() => { if (window.confirm(`Call ${dealer.name} now? The call starts by saying it is an AI assistant calling for you, and is recorded. It never agrees above your walk-away price.`)) void act.run(() => api.post(`/cases/${caseId}/dealers/${dealer.dealerId}/call`, { language: lang })); }}>
+            <button key={lang} className={`${s.btn} ${s.sec} ${s.sm}`} disabled={act.busy || activeCall}
+              onClick={() => { if (window.confirm(`Call ${dealer.name} now? The AI agent says it is calling for you, that the call is recorded, and asks only for availability, price, minimum order and delivery. It does not see your price limits.`)) void act.run(() => api.post('/quotes/call', { procurement_request_id: caseId, dealer_id: dealer.dealerId, language: lang })); }}>
               {{ hi: 'Hindi', mr: 'Marathi', en: 'English' }[lang]}
             </button>
           ))}
-          {o?.channel === 'call' && o.status === 'failed' && <span className={`${s.small} ${s.muted}`}>Use “Record what was said on a phone call” below after calling yourself.</span>}
+        </div>
+      )}
+      {!!dealerCalls.length && (
+        <div className={s.tblWrap} style={{ marginTop: 8 }}>
+          <table className={s.tbl}>
+            <thead><tr><th>Call</th><th>Status</th><th>Reported by call agent</th><th>Record</th></tr></thead>
+            <tbody>
+              {dealerCalls.map((c) => (
+                <tr key={c.quoteCallId}>
+                  <td className={s.small}>{new Date(c.createdAt).toLocaleString('en-IN')}<br />{c.provider}{c.account ? ` (${c.account})` : ''}</td>
+                  <td><CallBadge c={c} />{c.reason && <div className={s.small}>{c.reason}</div>}</td>
+                  <td className={s.small}>{c.reported ? (
+                    <>
+                      {c.reported.isAvailable !== null && <div>Available: {c.reported.isAvailable ? 'yes' : 'no'}</div>}
+                      {c.reported.unitPricePaise !== null && <div>Price: {inr(c.reported.unitPricePaise)}/unit</div>}
+                      {c.reported.moq !== null && <div>Min. order: {c.reported.moq}</div>}
+                      {c.reported.deliveryDays !== null && <div>Delivery: {c.reported.deliveryDays} days</div>}
+                      <div className={s.muted}>Unverified until the dealer confirms in writing.</div>
+                    </>
+                  ) : '—'}</td>
+                  <td>
+                    {c.transcriptEvidenceId && <EvidenceButton caseId={caseId} evidenceId={c.transcriptEvidenceId} label="Transcript" />}
+                    {c.recordingUrl && <a className={s.evBtn} href={c.recordingUrl} target="_blank" rel="noreferrer noopener">Recording</a>}
+                    {c.payloadEvidenceIds.map((id) => <EvidenceButton key={id} caseId={caseId} evidenceId={id} label="Raw" />)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {activeCall && <div className={`${s.small} ${s.muted}`} style={{ padding: 6 }}>Call in progress. Results appear here when the call ends (refreshing every 10 seconds).</div>}
         </div>
       )}
       {latest && editable && st.mandate && (

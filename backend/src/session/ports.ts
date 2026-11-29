@@ -12,8 +12,8 @@ export interface CaseRepository {
   deleteCase(caseId: string, ownerId: string, indexes: readonly { kind: IndexKind; key: string }[]): Promise<void>;
 }
 
-/** dealerPhone: E.164 -> (case, dealerId). agreementToken: sha256(token) -> (case, agreementId). */
-export type IndexKind = 'dealerPhone' | 'agreementToken';
+/** dealerPhone: E.164 -> (case, dealerId). agreementToken: sha256(token) -> (case, agreementId). callRef: provider:externalCallId -> (case, quoteCallId). */
+export type IndexKind = 'dealerPhone' | 'agreementToken' | 'callRef';
 
 export interface EvidenceStore {
   put(caseId: string, evidenceId: string, body: Uint8Array, mimeType: string): Promise<{ s3Key: string; sha256: string }>;

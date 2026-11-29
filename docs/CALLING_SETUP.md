@@ -1,0 +1,89 @@
+# AI quote calls: setup
+
+FindMyDeal can phone a dealer, ask for availability, price per unit, minimum order quantity (MOQ), delivery days, GST, transport and payment terms, and turn the answer into a quote.
+
+- **Primary:** OmniDimension voice agent, round robin over several accounts. When one account reports a usage limit, the next one is tried.
+- **Fallback:** Twilio basic call (speaks the request, records one spoken answer). For trial testing.
+
+Choose with `callingProvider` in `infra/src/config.ts` (`omnidimension` or `twilio`), then deploy.
+
+## What happens on a call
+
+1. The buyer presses **Call for quote** (or **Call all selected**, up to 5 dealers, 2 seconds apart). Calls need **Allow AI phone calls** in the buyer's negotiation limits.
+2. The call opens with a fixed disclosure: an AI assistant is calling on the buyer's behalf, and the call is recorded.
+3. Only the confirmed requirement is sent to the provider (item, quantity, specifications). The buyer's target and walk-away prices are never sent.
+4. After the call, the provider posts the transcript to FindMyDeal. FindMyDeal reads it with its own grounded extraction. Every number must appear in the transcript, so the result is a **verbal, unconfirmed** quote plus call claims for the commitment check.
+5. The buyer sends the verbal quote to the dealer on WhatsApp for written confirmation (`CONFIRM <code>`). Only a written quote can be approved.
+
+The provider's own extracted values (available, unit price, MOQ, delivery days) are shown as **Reported by call agent**. A number is kept only if it also appears in the transcript, and these values are never used for comparison.
+
+## Data stored per call
+
+Each call is part of the purchase ledger (hash-chained), not a separate table. API responses use these field names:
+
+| Field | Meaning |
+|---|---|
+| `id` | Quote call id |
+| `procurement_request_id` | Purchase (case) id |
+| `dealer_id`, `dealer_name`, `dealer_phone` | Dealer, E.164 phone |
+| `provider`, `account` | `omnidimension` (with account name) or `twilio` |
+| `external_call_id` | OmniDimension `requestId` or Twilio `CallSid` |
+| `call_status` | `queued`, `ringing`, `in_progress`, `completed`, `failed`, `no_answer`, `voicemail` |
+| `is_available`, `unit_price`, `currency`, `moq`, `delivery_days` | Reported by the call agent (unverified) |
+| `transcript_evidence_id` | Evidence item with the transcript |
+| `recording_url` | Provider recording link |
+| `raw_webhook_payload_evidence_ids` | Evidence items with the full webhook JSON |
+| `created_at`, `updated_at` | Timestamps |
+
+## API
+
+| Method and path | Auth | Body |
+|---|---|---|
+| `POST /api/quotes/call` | Buyer | `{ "procurement_request_id", "dealer_id", "language": "hi" \| "mr" \| "en" }` |
+| `POST /api/quotes/call-bulk` | Buyer | `{ "procurement_request_id", "dealer_ids": [...], "language" }` (max 5) |
+| `POST /api/webhooks/omnidimension?token=…` | Token (set per call by FindMyDeal) | OmniDimension post-call payload |
+| `POST /api/webhooks/twilio/twiml?ref=…` | Twilio signature | Twilio form post; returns TwiML |
+| `POST /api/webhooks/twilio/gather?ref=…` | Twilio signature | Spoken answer (`SpeechResult`) |
+| `POST /api/webhooks/twilio/status?ref=…` | Twilio signature | Call status and recording |
+
+## OmniDimension setup (per account)
+
+1. In the OmniDimension dashboard, create an agent with this prompt (adjust the voice and languages). The opening line is sent as `disclosure` and must be said first:
+
+   > You are a polite purchasing assistant calling an Indian hardware dealer for a price quotation on behalf of {{buyer_name}}. Start by saying exactly: "{{disclosure}}". Then ask for {{quantity}}. Specification: {{specifications}}. Ask, one at a time: is it available, price per unit, whether GST is extra or included (and the GST rate), minimum order quantity, transport charges to the buyer's city, delivery time in days, and payment terms. Speak in {{language}} (hi = Hindi, mr = Marathi, en = English), switching to the dealer's language if they reply differently. Do not negotiate, do not agree to any order, and do not give any price yourself. If the dealer asks for a written order, say the buyer will send it on WhatsApp. Thank them and end the call.
+
+2. Note the **agent id** and the **API key**. Optional: a **from number id** for a connected number. Leave it empty to use OmniDimension's default number.
+3. Store each key as a SecureString:
+
+   ```bash
+   aws ssm put-parameter --region ap-south-1 --type SecureString --name /findmydeal/dev/omnidim-key-1 --value '<api key>'
+   ```
+
+4. Store the account list as one String parameter. No deploy is needed. Calls pick it up within a few minutes, and new Lambda containers read it immediately.
+
+   ```bash
+   aws ssm put-parameter --region ap-south-1 --type String --overwrite --name /findmydeal/dev/omnidim-accounts --value '[
+     {"name":"acc1","keyParam":"/findmydeal/dev/omnidim-key-1","agentId":123,"fromNumberId":null},
+     {"name":"acc2","keyParam":"/findmydeal/dev/omnidim-key-2","agentId":456,"fromNumberId":null}
+   ]'
+   ```
+
+You do not need to configure a webhook in the dashboard. FindMyDeal sets the post-call webhook on every call (`__post_call_actions`), with its own token.
+
+UNVERIFIED: the exact error OmniDimension returns when an account is out of calls or credit. FindMyDeal treats HTTP 429/402, and 4xx messages mentioning limit, quota, credit, balance or plan, as "limit reached". Using several accounts to stay under a free limit may break OmniDimension's terms, so check before relying on it.
+
+## Twilio setup (fallback)
+
+1. Put the account SID and caller number in `infra/src/config.ts` → `twilio: { accountSid: 'AC…', phoneNumber: '+1…' }`, and set `callingProvider: 'twilio'`.
+2. Store the auth token: `aws ssm put-parameter --region ap-south-1 --type SecureString --name /findmydeal/dev/twilio-auth-token --value '<token>'`
+3. Deploy. Trial accounts can only call **verified** numbers (Twilio error 21219, shown to the buyer). Enable India in Twilio's voice geographic permissions.
+
+## Testing webhooks locally with ngrok
+
+The deployed app already has a public HTTPS URL (CloudFront), so ngrok is only needed when running the backend on your laptop:
+
+```bash
+ngrok http 3000
+```
+
+Then set `APP_BASE_URL` to the ngrok `https://…` URL for the local process. FindMyDeal builds every webhook URL from it, OmniDimension's per-call webhook and Twilio's TwiML, status and recording callbacks, so nothing else changes. Twilio signatures are checked against that exact URL, so the URL must match what Twilio calls.

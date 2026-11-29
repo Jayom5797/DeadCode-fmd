@@ -239,7 +239,7 @@
             "--peer",
             "--no-deprecated",
             "--dep=dev,prod,peer,optional",
-            "--filter=@types/aws-lambda,@types/jest,eslint-import-resolver-typescript,eslint-plugin-import,jest,projen,ts-jest,ts-node,typescript"
+            "--filter=@types/aws-lambda,@types/jest,@types/jsonwebtoken,eslint-import-resolver-typescript,eslint-plugin-import,jest,projen,ts-jest,ts-node,typescript"
           ]
         },
         {
@@ -252,6 +252,7 @@
             "@stylistic/eslint-plugin",
             "@types/aws-lambda",
             "@types/jest",
+            "@types/jsonwebtoken",
             "@types/node",
             "@typescript-eslint/eslint-plugin",
             "@typescript-eslint/parser",
@@ -272,6 +273,7 @@
             "@aws-sdk/client-ssm",
             "@aws-sdk/lib-dynamodb",
             "@findmydeal/core",
+            "twilio",
             "zod"
           ]
         },

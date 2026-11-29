@@ -4,7 +4,6 @@ import { GoogleMaps, stateCodeFor, toE164 } from '../src/adapters/maps';
 import { SecretReader } from '../src/adapters/secrets';
 import { SarvamSpeechToText } from '../src/adapters/speech';
 import { MemoryEvidenceStore } from '../src/adapters/storage';
-import { UnconfiguredTelephony } from '../src/adapters/telephony';
 import { TavilySearch } from '../src/adapters/webSearch';
 import { GatewayMessenger, UnconfiguredMessenger } from '../src/adapters/whatsapp';
 import { loadConfig } from '../src/config';
@@ -103,7 +102,7 @@ describe('WhatsApp gateway messenger', () => {
   });
 });
 
-describe('secrets, telephony, config, evidence store', () => {
+describe('secrets, config, evidence store', () => {
   test('secret reader caches, and reports missing setup', async () => {
     const send = jest.fn().mockResolvedValue({ Parameter: { Value: 'v' } });
     const r = new SecretReader({ send } as never);
@@ -117,9 +116,6 @@ describe('secrets, telephony, config, evidence store', () => {
     await expect(denied.get('X', 'SSM_X', '/p')).rejects.toMatchObject({ code: 'EXTERNAL_API' });
     const empty = new SecretReader({ send: jest.fn().mockResolvedValue({ Parameter: {} }) } as never);
     await expect(empty.get('X', 'SSM_X', '/p')).rejects.toMatchObject({ code: 'NOT_CONFIGURED' });
-  });
-  test('telephony is explicitly unconfigured', async () => {
-    await expect(new UnconfiguredTelephony().startCall()).rejects.toMatchObject({ code: 'NOT_CONFIGURED' });
   });
   test('config validates required settings', () => {
     const env = { AWS_REGION: 'ap-south-1', TABLE_NAME: 't', EVIDENCE_BUCKET: 'e', UPLOADS_BUCKET: 'u', APP_BASE_URL: 'https://app.example', BEDROCK_MODEL_ID: 'm', BEDROCK_VISION_MODEL_ID: 'v', LLM_TOKEN_BUDGET_PER_CASE: '200000' };

@@ -5,6 +5,26 @@ import { z } from 'zod';
  * Integration secrets are SSM SecureString parameter NAMES, not values; values are read at call time.
  * Anything optional and absent makes its adapter throw NOT_CONFIGURED when used.
  */
+export const OmniAccounts = z.array(z.object({
+  name: z.string().regex(/^[\w-]{1,32}$/),
+  /** SSM SecureString parameter holding this account's API key. */
+  keyParam: z.string().startsWith('/'),
+  agentId: z.number().int().positive(),
+  fromNumberId: z.number().int().positive().nullable().default(null),
+})).max(10);
+
+/**
+ * [{"name":"acc1","keyParam":"/findmydeal/dev/omnidim-key-1","agentId":123,"fromNumberId":null}, ...]
+ * Throws a readable error for a malformed list.
+ */
+export function parseOmniAccounts(json: string): z.infer<typeof OmniAccounts> {
+  let raw: unknown;
+  try { raw = JSON.parse(json); } catch { throw new Error('OmniDimension accounts list is not valid JSON'); }
+  const r = OmniAccounts.safeParse(raw);
+  if (!r.success) throw new Error(`OmniDimension accounts list is invalid: ${r.error.issues.map((i) => `[${i.path.join('.')}] ${i.message}`).join('; ')}`);
+  return r.data;
+}
+
 const Env = z.object({
   AWS_REGION: z.string().min(1),
   TABLE_NAME: z.string().min(1),
@@ -20,6 +40,13 @@ const Env = z.object({
   SSM_TAVILY_KEY: z.string().optional(),
   SSM_GOOGLE_MAPS_KEY: z.string().optional(),
   SSM_SARVAM_KEY: z.string().optional(),
+  /** Calling provider for AI quote calls (docs/CALLING_SETUP.md). */
+  CALLING_PROVIDER: z.enum(['omnidimension', 'twilio']).default('omnidimension'),
+  /** SSM parameter (String) holding the JSON list of OmniDimension accounts; see parseOmniAccounts. */
+  SSM_OMNIDIM_ACCOUNTS: z.string().optional(),
+  TWILIO_ACCOUNT_SID: z.string().regex(/^AC[0-9a-f]{32}$/).optional(),
+  SSM_TWILIO_AUTH_TOKEN: z.string().optional(),
+  TWILIO_PHONE_NUMBER: z.string().regex(/^\+[1-9]\d{7,14}$/).optional(),
   /** Secrets Manager secret shared with the WhatsApp gateway; absent = WhatsApp not configured. */
   GATEWAY_SECRET_ARN: z.string().optional(),
 }).refine((e) => !!e.APP_BASE_URL !== !!e.SSM_APP_BASE_URL, { message: 'Set exactly one of APP_BASE_URL or SSM_APP_BASE_URL', path: ['APP_BASE_URL'] });

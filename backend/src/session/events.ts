@@ -8,7 +8,7 @@ import { z } from 'zod';
  */
 
 export const EvidenceKind = z.enum([
-  'transcript', 'upload', 'webSource', 'buyerAnswer', 'dealerMessage', 'callTranscript', 'outboundMessage', 'agreement', 'acceptance',
+  'transcript', 'upload', 'webSource', 'buyerAnswer', 'dealerMessage', 'callTranscript', 'outboundMessage', 'agreement', 'acceptance', 'providerPayload',
 ]);
 
 export const Evidence = z.object({
@@ -68,6 +68,19 @@ export const Mandate = z.object({
   freightRatePaisePerKm: PaiseAmount.nullable(),
 });
 
+export const CallStatus = z.enum(['queued', 'ringing', 'in_progress', 'completed', 'failed', 'no_answer', 'voicemail']);
+export type CallStatus = z.infer<typeof CallStatus>;
+export const TERMINAL_CALL_STATUSES: readonly CallStatus[] = ['completed', 'failed', 'no_answer', 'voicemail'];
+
+/** What the calling provider's own model reported. Shown labelled; not used for comparison. Numbers are kept only if they appear in the transcript. */
+export const ReportedQuote = z.object({
+  isAvailable: z.boolean().nullable(),
+  unitPricePaise: PaiseAmount.nullable(),
+  moq: z.number().int().positive().nullable(),
+  deliveryDays: z.number().int().positive().nullable(),
+  raw: z.record(z.string(), z.string()),
+});
+export type ReportedQuote = z.infer<typeof ReportedQuote>;
 const e = <T extends string, S extends z.ZodRawShape>(type: T, shape: S) => z.object({ type: z.literal(type), ...shape });
 
 export const CaseEvent = z.discriminatedUnion('type', [
@@ -107,6 +120,18 @@ export const CaseEvent = z.discriminatedUnion('type', [
   e('confirmation.requested', { dealerId: Id, quoteId: Id, code: z.string().regex(/^\d{4}$/), evidenceId: Id }),
   e('counter.sent', { dealerId: Id, round: z.number().int().positive(), prices: z.record(Id, PaiseAmount), evidenceId: Id }),
   e('followup.sent', { dealerId: Id, evidenceId: Id }),
+  e('call.queued', { quoteCallId: Id, dealerId: Id, provider: z.enum(['omnidimension', 'twilio']), language: z.enum(['hi', 'mr', 'en']) }),
+  e('call.dispatched', { quoteCallId: Id, externalCallId: z.string().min(1).max(128), account: z.string().max(64).nullable() }),
+  e('call.updated', {
+    quoteCallId: Id,
+    status: CallStatus,
+    providerCallId: z.string().max(128).nullable().optional(),
+    reported: ReportedQuote.nullable().optional(),
+    recordingUrl: z.url().nullable().optional(),
+    transcriptEvidenceId: Id.nullable().optional(),
+    payloadEvidenceId: Id.nullable().optional(),
+    reason: z.string().max(500).nullable().optional(),
+  }),
   e('payee.recorded', { dealerId: Id, upiId: z.string().min(3), evidenceId: Id }),
   e('claim.resolved', { claimId: Id }),
   e('offer.selected', { quoteId: Id }),

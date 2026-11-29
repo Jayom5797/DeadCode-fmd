@@ -4,16 +4,18 @@ import { S3Client } from '@aws-sdk/client-s3';
 import { GetSecretValueCommand, SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
 import { SSMClient } from '@aws-sdk/client-ssm';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { CallsWiring } from './router';
+import { CallingProvider, OmniDimensionProvider, TwilioProvider } from '../adapters/calling';
 import { GoogleMaps } from '../adapters/maps';
 import { SecretReader } from '../adapters/secrets';
 import { SarvamSpeechToText } from '../adapters/speech';
 import { DynamoCaseRepository, S3EvidenceStore } from '../adapters/storage';
-import { UnconfiguredTelephony } from '../adapters/telephony';
 import { TavilySearch } from '../adapters/webSearch';
 import { GatewayMessenger, UnconfiguredMessenger } from '../adapters/whatsapp';
+import { QuoteCallService } from '../app/calls';
 import { ProcurementService } from '../app/procurement';
-import { loadConfig } from '../config';
-import { notConfigured } from '../errors';
+import { loadConfig, parseOmniAccounts } from '../config';
+import { AppError, notConfigured } from '../errors';
 import { BedrockStructuredLlm } from '../interpretation/llm';
 import { CaseService } from '../session/caseService';
 import { randomIds, systemClock } from '../session/ports';
@@ -45,8 +47,31 @@ export function buildRuntime(env: NodeJS.ProcessEnv = process.env) {
     search: new TavilySearch(() => secrets.get('Web search (Tavily)', 'SSM_TAVILY_KEY', cfg.SSM_TAVILY_KEY)),
     maps: new GoogleMaps(() => secrets.get('Google Maps', 'SSM_GOOGLE_MAPS_KEY', cfg.SSM_GOOGLE_MAPS_KEY)),
     speech: new SarvamSpeechToText(() => secrets.get('Speech-to-text (Sarvam)', 'SSM_SARVAM_KEY', cfg.SSM_SARVAM_KEY)),
-    telephony: new UnconfiguredTelephony(),
     messenger: cfg.GATEWAY_SECRET_ARN ? new GatewayMessenger({ baseUrl: appBaseUrl, secret: readGatewaySecret }) : new UnconfiguredMessenger(),
   }, { llmTokenBudgetPerCase: cfg.LLM_TOKEN_BUDGET_PER_CASE, appBaseUrl });
-  return { cfg, cases, svc, repo, gatewaySecret: readGatewaySecret };
+  const twilioProvider = cfg.TWILIO_ACCOUNT_SID ? new TwilioProvider({
+    accountSid: cfg.TWILIO_ACCOUNT_SID,
+    fromNumber: cfg.TWILIO_PHONE_NUMBER,
+    baseUrl: appBaseUrl,
+    authToken: () => secrets.get('Twilio', 'SSM_TWILIO_AUTH_TOKEN', cfg.SSM_TWILIO_AUTH_TOKEN),
+  }) : null;
+  // The webhook URL needs the service (token), and the service needs the provider: resolve lazily.
+  let callService: QuoteCallService | null = null;
+  const omni = new OmniDimensionProvider(
+    async () => {
+      if (!cfg.SSM_OMNIDIM_ACCOUNTS) return [];
+      const list = await secrets.get('OmniDimension accounts', 'SSM_OMNIDIM_ACCOUNTS', cfg.SSM_OMNIDIM_ACCOUNTS).catch((e: unknown) => {
+        if (e instanceof AppError && e.code === 'NOT_CONFIGURED') return '[]';
+        throw e;
+      });
+      let accounts;
+      try { accounts = parseOmniAccounts(list); } catch (e) { throw new AppError('NOT_CONFIGURED', (e as Error).message, 'Fix the SSM parameter (docs/CALLING_SETUP.md)'); }
+      return accounts.map((a) => ({ name: a.name, agentId: a.agentId, fromNumberId: a.fromNumberId, apiKey: () => secrets.get(`OmniDimension (${a.name})`, a.keyParam, a.keyParam) }));
+    },
+    () => callService!.omniWebhookUrl(),
+  );
+  const provider: CallingProvider = cfg.CALLING_PROVIDER === 'twilio' && twilioProvider ? twilioProvider : omni;
+  callService = new QuoteCallService(cases, repo, svc, provider, { baseUrl: appBaseUrl, secret: readGatewaySecret });
+  const calls: CallsWiring = { service: callService, twilio: twilioProvider, baseUrl: appBaseUrl };
+  return { cfg, cases, svc, repo, gatewaySecret: readGatewaySecret, calls };
 }

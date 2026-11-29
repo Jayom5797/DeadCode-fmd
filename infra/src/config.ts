@@ -25,6 +25,10 @@ export interface DeployTarget {
   readonly monthlyBudgetUsd: number;
   /** CloudFront origin-facing prefix list in ap-south-1 (verified: aws ec2 describe-managed-prefix-lists). Only CloudFront can reach the WhatsApp gateway. */
   readonly cloudFrontPrefixListId: `pl-${string}`;
+  /** AI quote calls: OmniDimension (primary, round robin over accounts in SSM) or Twilio (basic trial calls). */
+  readonly callingProvider: 'omnidimension' | 'twilio';
+  /** Twilio account SID and caller number (not secret); the auth token is in SSM twilio-auth-token. */
+  readonly twilio?: { readonly accountSid: `AC${string}`; readonly phoneNumber: `+${string}` };
 }
 
 /** Mumbai region for Indian data residency. */
@@ -42,6 +46,7 @@ export const DEV: DeployTarget = {
   apiBurstLimit: 40,
   monthlyBudgetUsd: 60,
   cloudFrontPrefixListId: 'pl-9aa247f3',
+  callingProvider: 'omnidimension',
 };
 
 export const ssmPath = (t: DeployTarget, name: string): string => `${SSM_ROOT}/${t.stage}/${name}`;
