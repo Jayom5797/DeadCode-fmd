@@ -17,7 +17,7 @@ Everything below is built and waiting on an account, key, approval or decision o
 
 | # | Item | Why it is needed |
 |---|---|---|
-| 8 | Calling agent: **OmniDimension**, round robin over 2-3 accounts. Needs per account: API key (SSM /findmydeal/dev/omnidim-key-N), agent id, calling number, post-call webhook to the app. Check OmniDimension terms on multiple accounts | `UnconfiguredTelephony` is in place; the call brief, AI disclosure, mandate limits and transcript-to-quote path are built. Buyers can record calls they make themselves meanwhile |
+| 8 | Calling agent: **OmniDimension**, round robin over 6 free accounts | **Configured.** Keys in SSM `omnidim-key-1..6`; agent "FindMyDeal quote caller" created on each over the API (prompt as in `CALLING_SETUP.md`); list in `omnidim-accounts`, no own number (`fromNumberId: null`, OmniDimension's default number). Each free account has USD 1.26 credit (about 20 minutes) and 1 concurrent call. UNVERIFIED until a test call: whether the default number can dial Indian (+91) numbers. Check OmniDimension terms on multiple accounts |
 | 9 | Legal view on automated B2B quote calls (TRAI rules on automated calls and commercial communication) | Before turning on the calling agent |
 | 10 | Legal review of the purchase agreement template (`backend/src/planning/agreement.ts`) | Electronic acceptance relies on IT Act 2000 s.10A; terms need a lawyer |
 | 11 | Approval for the first always-on resource (live call media server, roughly USD 10–15/month) | Real-time calls; required by the cloud hygiene rule |
