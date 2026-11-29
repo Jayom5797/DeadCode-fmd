@@ -2,9 +2,13 @@ import { FormEvent, useState } from 'react';
 import { api } from '../../api';
 import { ErrorBox, Tag, useAction } from '../../components';
 import { GST_STATES, inr } from '../../format';
+import { IconPlus } from '../../icons';
 import type { PlaceCandidate } from '../../types';
 import s from '../../ui.module.css';
 import type { StepProps } from '../Workspace';
+
+/** Search results shown per page on phones. */
+const PAGE = 5;
 
 interface DealerSearchResult {
   readonly center: { readonly lat: number; readonly lng: number; readonly label: string };
@@ -28,7 +32,9 @@ export function DealersStep({ view, caseId, reload, goTo }: StepProps) {
   const [radius, setRadius] = useState(25);
   const [found, setFound] = useState<DealerSearchResult | null>(null);
   const [phones, setPhones] = useState<Record<string, string>>({});
-  const search = useAction(async () => { setFound(await api.post<DealerSearchResult>(`/cases/${caseId}/dealers/search`, { radiusKm: radius })); setPhones({}); });
+  // Phones show PAGE results at a time ("Show more"); desktop always shows the full list (CSS-only hiding).
+  const [shown, setShown] = useState(PAGE);
+  const search = useAction(async () => { setFound(await api.post<DealerSearchResult>(`/cases/${caseId}/dealers/search`, { radiusKm: radius })); setPhones({}); setShown(PAGE); });
   const add = useAction(async (body: object) => { await api.post(`/cases/${caseId}/dealers`, body); await reload(); });
   const remove = useAction(async (dealerId: string) => { await api.del(`/cases/${caseId}/dealers/${dealerId}`); await reload(); });
 
@@ -56,33 +62,44 @@ export function DealersStep({ view, caseId, reload, goTo }: StepProps) {
               <p className={`${s.small} ${s.muted}`}>
                 {found.places.length} shops near {found.center.label}. Most map entries have no phone number listed; type the shop's WhatsApp number if you know it, or add it without one and fill it in later.
               </p>
-              <div className={s.tblWrap}>
+              <div className={`${s.tblWrap} ${s.cardsWrap} ${s.dealerCards}`}>
                 <table className={s.tbl}>
                   <thead><tr><th>Shop</th><th>Type</th><th className={s.num}>Distance</th><th>Phone</th><th>City / state</th><th /></tr></thead>
                   <tbody>
-                    {found.places.map((p) => {
+                    {found.places.map((p, i) => {
                       const typed = phones[p.placeId] ?? '';
                       const phone = p.phoneE164 ?? (typed.trim() ? toE164(typed) : null);
                       const badPhone = !p.phoneE164 && typed.trim() !== '' && phone === null;
                       return (
-                        <tr key={p.placeId}>
-                          <td><strong>{p.name}</strong>{p.address && <div className={`${s.small} ${s.muted}`}>{p.address}</div>}{p.mapsUri && <a className={s.small} href={p.mapsUri} target="_blank" rel="noreferrer noopener">View on map</a>}</td>
-                          <td>{p.kind}</td>
-                          <td className={s.num}>{p.distanceKm === null ? '?' : `${p.distanceKm.toFixed(1)} km`}</td>
-                          <td>
-                            {p.phoneE164 ?? (
-                              <input className={s.input} style={{ maxWidth: 150 }} inputMode="tel" aria-label={`WhatsApp number for ${p.name}`} placeholder="none listed" value={typed} onChange={(e) => setPhones({ ...phones, [p.placeId]: e.target.value })} />
+                        <tr key={p.placeId} className={i >= shown ? s.phoneHidden : undefined}>
+                          <td className={s.dShop}>
+                            <span className={s.dAvatar} aria-hidden="true">{p.name.trim().charAt(0).toUpperCase() || '?'}</span>
+                            <strong className={s.dName}>{p.name}</strong>
+                            {p.address && <div className={`${s.small} ${s.muted} ${s.dAddr}`}>{p.address}</div>}
+                            {p.mapsUri && <a className={`${s.small} ${s.dMap}`} href={p.mapsUri} target="_blank" rel="noreferrer noopener">View on map</a>}
+                          </td>
+                          <td className={s.dType}><span className={s.dChip}>{p.kind}</span></td>
+                          <td className={`${s.num} ${s.dDist}`}><span className={s.dDistPill}>{p.distanceKm === null ? '?' : `${p.distanceKm.toFixed(1)} km`}</span></td>
+                          <td className={s.dPhone}>
+                            {p.phoneE164 ? <span className={s.dPhoneNum}>{p.phoneE164}</span> : (
+                              <input className={`${s.input} ${s.cellInput}`} inputMode="tel" aria-label={`WhatsApp number for ${p.name}`} placeholder="WhatsApp number" value={typed} onChange={(e) => setPhones({ ...phones, [p.placeId]: e.target.value })} />
                             )}
                             {badPhone && <div className={`${s.small}`}><Tag kind="warn">not a valid number</Tag></div>}
                           </td>
-                          <td>{p.city ?? '?'} / {p.stateName ?? '?'}</td>
-                          <td><button className={`${s.btn} ${s.sm}`} disabled={add.busy || badPhone} onClick={() => void add.run({ name: p.name, city: p.city ?? st.buyer.city, stateCode: null, stateName: p.stateName, phoneE164: phone, address: p.address || null, source: 'openStreetMap', sourceRef: p.placeId, location: p.location })}>Add</button></td>
+                          <td className={`${s.dCity} ${s.small}`}>{[p.city, p.stateName].filter(Boolean).join(', ') || 'Location not listed'}</td>
+                          <td className={s.dAdd}><button className={`${s.btn} ${s.sm}`} disabled={add.busy || badPhone} onClick={() => void add.run({ name: p.name, city: p.city ?? st.buyer.city, stateCode: null, stateName: p.stateName, phoneE164: phone, address: p.address || null, source: 'openStreetMap', sourceRef: p.placeId, location: p.location })}><IconPlus />Add</button></td>
                         </tr>
                       );
                     })}
                   </tbody>
                 </table>
               </div>
+              {found.places.length > shown && (
+                <div className={`${s.loadMore} ${s.phoneOnly}`}>
+                  <span className={`${s.small} ${s.muted}`}>Showing {shown} of {found.places.length}</span>
+                  <button className={`${s.btn} ${s.sec}`} onClick={() => setShown(shown + PAGE)}>Show {Math.min(PAGE, found.places.length - shown)} more</button>
+                </div>
+              )}
               <p className={`${s.small} ${s.muted}`}>Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer noopener">OpenStreetMap contributors</a>.</p>
             </>
           )
@@ -164,15 +181,15 @@ function MandateForm({ view, caseId, reload, goTo }: StepProps) {
       <h2>Your negotiation limits</h2>
       <p className={s.muted}>FindMyDeal counters at your target price and never agrees above your walk-away price. These are never shown to dealers.</p>
       <form onSubmit={(e) => { e.preventDefault(); void save.run(); }}>
-        <div className={s.tblWrap}>
+        <div className={`${s.tblWrap} ${s.cardsWrap}`}>
           <table className={s.tbl}>
             <thead><tr><th>Item</th><th className={s.num}>Quantity</th><th>Target price per unit (₹)</th><th>Walk-away price per unit (₹)</th></tr></thead>
             <tbody>
               {req.lines.map((l) => (
                 <tr key={l.lineId}>
-                  <th scope="row">{l.itemName}</th><td className={s.num}>{l.quantity} {l.unit}</td>
-                  <td><input className={s.input} type="number" min={0} step={0.01} required disabled={!editable} value={lines[l.lineId].target} onChange={(e) => setLines({ ...lines, [l.lineId]: { ...lines[l.lineId], target: e.target.value } })} /></td>
-                  <td><input className={s.input} type="number" min={0} step={0.01} required disabled={!editable} value={lines[l.lineId].walk} onChange={(e) => setLines({ ...lines, [l.lineId]: { ...lines[l.lineId], walk: e.target.value } })} /></td>
+                  <th scope="row">{l.itemName}</th><td data-label="Quantity" className={s.num}>{l.quantity} {l.unit}</td>
+                  <td data-label="Target price per unit (₹)"><input className={s.input} type="number" min={0} step={0.01} required disabled={!editable} aria-label={`Target price per unit for ${l.itemName}`} value={lines[l.lineId].target} onChange={(e) => setLines({ ...lines, [l.lineId]: { ...lines[l.lineId], target: e.target.value } })} /></td>
+                  <td data-label="Walk-away price per unit (₹)"><input className={s.input} type="number" min={0} step={0.01} required disabled={!editable} aria-label={`Walk-away price per unit for ${l.itemName}`} value={lines[l.lineId].walk} onChange={(e) => setLines({ ...lines, [l.lineId]: { ...lines[l.lineId], walk: e.target.value } })} /></td>
                 </tr>
               ))}
             </tbody>

@@ -58,7 +58,7 @@ export function SpecsStep({ view, caseId, reload, goTo }: StepProps) {
             </p>
             <p className={s.small}>Quantity: <strong>{line.quantity ?? 'not set'} {line.unit ?? ''}</strong> · HSN: <strong>{line.hsnCode ?? 'not set'}</strong> {line.hsnSourceIds.map((id) => <EvidenceButton key={id} caseId={caseId} evidenceId={id} />)}</p>
             {specs.length ? (
-              <div className={s.tblWrap}>
+              <div className={`${s.tblWrap} ${s.cardsWrap}`}>
                 <table className={s.tbl}>
                   <thead><tr><th>Specification</th><th>Value</th><th>Status</th><th>Sources</th></tr></thead>
                   <tbody>
@@ -67,9 +67,9 @@ export function SpecsStep({ view, caseId, reload, goTo }: StepProps) {
                       return (
                         <tr key={a.key} className={a.status === 'missing' ? s.rowBad : a.status === 'needsConfirmation' ? s.rowWarn : ''}>
                           <th scope="row">{a.label}{c && <div className={`${s.small} ${s.muted}`}>{c.whyItMatters} {c.sourceIds.map((id) => <EvidenceButton key={id} caseId={caseId} evidenceId={id} label="Why" />)}</div>}</th>
-                          <td>{a.value ?? <span className={s.muted}>Not provided</span>}</td>
-                          <td><StatusTag status={a.status} /></td>
-                          <td>{a.sourceIds.map((id) => <EvidenceButton key={id} caseId={caseId} evidenceId={id} label={st.evidence[id]?.kind === 'buyerAnswer' ? 'Your answer' : st.evidence[id]?.kind === 'upload' ? 'Upload' : 'Source'} />)}</td>
+                          <td data-label="Value">{a.value ?? <span className={s.muted}>Not provided</span>}</td>
+                          <td className={s.cellInline}><StatusTag status={a.status} /></td>
+                          <td className={s.cellInline}>{a.sourceIds.map((id) => <EvidenceButton key={id} caseId={caseId} evidenceId={id} label={st.evidence[id]?.kind === 'buyerAnswer' ? 'Your answer' : st.evidence[id]?.kind === 'upload' ? 'Upload' : 'Source'} />)}</td>
                         </tr>
                       );
                     })}

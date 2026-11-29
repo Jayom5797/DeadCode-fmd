@@ -153,15 +153,15 @@ function DealerCard({ dealer, view, caseId, reload, editable }: { dealer: CaseDe
         </div>
       )}
       {!!dealerCalls.length && (
-        <div className={s.tblWrap} style={{ marginTop: 8 }}>
+        <div className={`${s.tblWrap} ${s.cardsWrap}`} style={{ marginTop: 8 }}>
           <table className={s.tbl}>
             <thead><tr><th>Call</th><th>Status</th><th>Reported by call agent</th><th>Record</th></tr></thead>
             <tbody>
               {dealerCalls.map((c) => (
                 <tr key={c.quoteCallId}>
-                  <td className={s.small}>{new Date(c.createdAt).toLocaleString('en-IN')}<br />{c.provider}{c.account ? ` (${c.account})` : ''}</td>
-                  <td><CallBadge c={c} />{c.reason && <div className={s.small}>{c.reason}</div>}</td>
-                  <td className={s.small}>{c.reported ? (
+                  <td data-label="Call" className={s.small}>{new Date(c.createdAt).toLocaleString('en-IN')}<br />{c.provider}{c.account ? ` (${c.account})` : ''}</td>
+                  <td data-label="Status"><CallBadge c={c} />{c.reason && <div className={s.small}>{c.reason}</div>}</td>
+                  <td data-label="Reported by call agent" className={s.small}>{c.reported ? (
                     <>
                       {c.reported.isAvailable !== null && <div>Available: {c.reported.isAvailable ? 'yes' : 'no'}</div>}
                       {c.reported.unitPricePaise !== null && <div>Price: {inr(c.reported.unitPricePaise)}/unit</div>}
