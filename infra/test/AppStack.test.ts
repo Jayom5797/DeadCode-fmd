@@ -38,7 +38,8 @@ describe('AppStack', () => {
     t.hasResourceProperties('AWS::ApiGatewayV2::Route', { RouteKey: 'POST /api/public/{proxy+}', AuthorizationType: 'NONE' });
     t.hasResourceProperties('AWS::ApiGatewayV2::Route', { RouteKey: 'GET /api/public/{proxy+}', AuthorizationType: 'NONE' });
     t.hasResourceProperties('AWS::ApiGatewayV2::Route', { RouteKey: 'POST /api/internal/{proxy+}', AuthorizationType: 'NONE' });
-    t.resourceCountIs('AWS::ApiGatewayV2::Route', 4);
+    t.hasResourceProperties('AWS::ApiGatewayV2::Route', { RouteKey: 'POST /api/webhooks/{proxy+}', AuthorizationType: 'NONE' });
+    t.resourceCountIs('AWS::ApiGatewayV2::Route', 5);
   });
 
   test('API is throttled', () => {

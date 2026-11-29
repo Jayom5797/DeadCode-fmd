@@ -28,7 +28,8 @@ const HANDLERS = path.join(__dirname, 'BackendFunction', 'handler');
 
 /**
  * HTTP API: all routes under /api are JWT-authorised, except /api/public/* (dealer agreement
- * links, token in the path) and /api/internal/* (WhatsApp gateway, shared secret checked in code).
+ * links, token in the path), /api/internal/* (WhatsApp gateway, shared secret) and /api/webhooks/*
+ * (calling providers: URL token or Twilio signature), all checked in code.
  */
 export class ProcurementApi extends Construct {
   public readonly httpApi: HttpApi;
@@ -66,6 +67,8 @@ export class ProcurementApi extends Construct {
     httpApi.addRoutes({ path: '/api/{proxy+}', methods: [HttpMethod.ANY], integration, authorizer });
     httpApi.addRoutes({ path: '/api/public/{proxy+}', methods: [HttpMethod.GET, HttpMethod.POST], integration });
     httpApi.addRoutes({ path: '/api/internal/{proxy+}', methods: [HttpMethod.POST], integration });
+    // Calling-provider webhooks: OmniDimension (token in URL) and Twilio (X-Twilio-Signature), both checked in code.
+    httpApi.addRoutes({ path: '/api/webhooks/{proxy+}', methods: [HttpMethod.POST], integration });
     return httpApi;
   }
 }

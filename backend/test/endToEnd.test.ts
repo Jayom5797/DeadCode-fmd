@@ -248,7 +248,7 @@ describe('end-to-end procurement (100 safety doors)', () => {
   test('HSN: find online and accept, or skip so the dealer states HSN and GST rate', async () => {
     const sc = scripted() as Record<string, unknown[]>;
     (sc['spec research'] as { hsn: unknown }[]).forEach((r) => { r.hsn = null; });
-    sc['hsn lookup'] = [{ hsn: { code: '8302', sourceUrl: HSN_PAGE.url, evidence: 'fall under HSN code 8302' }, gstRatePercent: null }];
+    sc['hsn lookup'] = [{ candidates: [{ code: '8302', description: 'hinges', gstRatePercent: null, sourceUrl: HSN_PAGE.url, evidence: 'fall under HSN code 8302' }] }];
     const quoteLines = (gst: unknown) => [
       { lineId: 'L1', unitPriceRupees: 48, priceQuote: 'Hinge Rs 48', offeredSpecs: [], gstRatePercent: null },
       { lineId: 'L2', unitPriceRupees: 122, priceQuote: 'handle Rs 122', offeredSpecs: [], gstRatePercent: gst },

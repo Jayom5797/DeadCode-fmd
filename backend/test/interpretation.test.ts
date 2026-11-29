@@ -135,16 +135,32 @@ describe('BedrockStructuredLlm', () => {
 });
 
 describe('HSN grounding', () => {
-  const results = [{ url: 'https://gst.example/hsn', title: 'Hinges HSN', content: 'Hinges of base metal: HSN 8302 10 00, GST rate 18%.' }];
-  test('keeps a code written with spaces and a rate stated in the evidence', () => {
-    const g = groundHsn({ hsn: { code: '830210', sourceUrl: results[0].url, evidence: 'HSN 8302 10 00' }, gstRatePercent: { value: 18, sourceUrl: results[0].url, evidence: 'GST rate 18%' } }, results);
-    expect(g.hsn?.code).toBe('830210');
-    expect(g.gstRatePercent?.value).toBe(18);
+  const results = [
+    { url: 'https://a.example/hinges', title: 'Hinges HSN', content: 'HSN Code | Description | GST% | 83021010 | HINGES OF STEEL | 18% | 83021020 | HINGES OF BRASS | 18%' },
+    { url: 'https://b.example/hsn', title: 'Base metal', content: 'The HSN code for hinges of steel is 8302 10 10. are taxable under GST at 28%.' },
+  ];
+  const cand = (code: string, url: string, evidence: string, rate: number | null = null) => ({ code, description: 'x', gstRatePercent: rate, sourceUrl: url, evidence });
+
+  test('picks the code most supported across sources; drops a rate when sources disagree', () => {
+    const g = groundHsn({
+      candidates: [
+        cand('83021010', results[0].url, '83021010 | HINGES OF STEEL | 18%', 18),
+        cand('8302 10 10', results[1].url, 'The HSN code for hinges of steel is 8302 10 10. are taxable under GST at 28%', 28),
+        cand('83021020', results[0].url, '83021020 | HINGES OF BRASS | 18%', 18),
+      ],
+    }, results);
+    expect(g).toMatchObject({ code: '83021010', gstRatePercent: null, sourceUrl: results[0].url });
   });
-  test('drops invented codes, unsupported rates, and a rate without a code', () => {
-    expect(groundHsn({ hsn: { code: '7318', sourceUrl: results[0].url, evidence: 'HSN 8302 10 00' }, gstRatePercent: null }, results).hsn).toBeNull();
-    expect(groundHsn({ hsn: { code: '8302', sourceUrl: results[0].url, evidence: 'HSN 8302 10 00' }, gstRatePercent: { value: 12, sourceUrl: results[0].url, evidence: 'GST rate 18%' } }, results).gstRatePercent).toBeNull();
-    expect(groundHsn({ hsn: null, gstRatePercent: { value: 18, sourceUrl: results[0].url, evidence: 'GST rate 18%' } }, results)).toEqual({ hsn: null, gstRatePercent: null });
-    expect(groundHsn({ hsn: { code: '8302', sourceUrl: 'https://other.example', evidence: 'HSN 8302' }, gstRatePercent: null }, results).hsn).toBeNull();
+
+  test('keeps the rate when supporting sources agree', () => {
+    expect(groundHsn({ candidates: [cand('83021010', results[0].url, '83021010 | HINGES OF STEEL | 18%', 18)] }, results)).toMatchObject({ code: '83021010', gstRatePercent: 18 });
+  });
+
+  test('drops invented codes, unsupported rates and uncited sources', () => {
+    expect(groundHsn({ candidates: [cand('7318', results[0].url, '83021010 | HINGES OF STEEL | 18%')] }, results)).toBeNull();
+    expect(groundHsn({ candidates: [cand('83021010', results[0].url, '83021010 | HINGES OF STEEL | 18%', 12)] }, results)?.gstRatePercent).toBeNull();
+    expect(groundHsn({ candidates: [cand('83021010', 'https://other.example', '83021010 | HINGES OF STEEL')] }, results)).toBeNull();
+    expect(groundHsn({ candidates: [cand('83021010', results[0].url, 'HINGES OF STEEL 83021010 invented phrase')] }, results)).toBeNull();
+    expect(groundHsn({ candidates: [] }, results)).toBeNull();
   });
 });

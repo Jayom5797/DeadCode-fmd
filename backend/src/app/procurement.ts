@@ -246,7 +246,7 @@ export class ProcurementService {
     if (!results.length) throw new AppError('EXTERNAL_API', 'Web search returned no results', 'Skip the HSN; dealers will be asked for it');
     const r = await extractHsn(this.x.llm, line.item.itemName, specs, results);
     const g = groundHsn(r.value, results);
-    const urls = [...new Set([g.hsn?.sourceUrl, g.gstRatePercent?.sourceUrl].filter((u): u is string => !!u))];
+    const urls = g ? [g.sourceUrl] : [];
     const evEvents: Ev[] = [];
     for (const url of urls) {
       const src = results.find((x) => x.url === url)!;
@@ -254,7 +254,7 @@ export class ProcurementService {
     }
     return this.cases.dispatch(caseId, actor, [
       ...evEvents,
-      { type: 'hsn.suggested', lineId, code: g.hsn?.code ?? null, gstRateBp: g.gstRatePercent ? percentToBp(g.gstRatePercent.value) : null, sourceIds: evEvents.map((e) => (e as Extract<Ev, { type: 'evidence.added' }>).evidence.evidenceId) },
+      { type: 'hsn.suggested', lineId, code: g?.code ?? null, gstRateBp: g?.gstRatePercent != null ? percentToBp(g.gstRatePercent) : null, sourceIds: evEvents.map((e) => (e as Extract<Ev, { type: 'evidence.added' }>).evidence.evidenceId) },
       this.usage('hsn lookup', r),
     ]);
   }

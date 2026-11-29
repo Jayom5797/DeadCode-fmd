@@ -153,22 +153,41 @@ export function extractResearch(llm: StructuredLlm, itemName: string, usage: str
 
 // ---------- HSN and GST rate lookup ----------
 
+/** Candidate codes with citations; the model lists, deterministic code checks and picks. */
 export const HsnExtraction = z.object({
-  hsn: z.object({ code: z.string().regex(/^\d{4,8}$/), sourceUrl: z.string(), evidence: z.string().min(1) }).nullable()
-    .describe('HSN code for this exact item, only if a source states it'),
-  gstRatePercent: z.object({ value: z.number().min(0).max(100), sourceUrl: z.string(), evidence: z.string().min(1) }).nullable()
-    .describe('GST rate in percent for that HSN, only if a source states it'),
+  candidates: z.array(z.object({
+    code: z.string().describe('HSN code digits as printed, e.g. "83021010" or "8302 10 10"'),
+    description: z.string().describe('Item description next to the code in the source'),
+    gstRatePercent: z.number().min(0).max(100).nullable().describe('GST % printed with this code, or null'),
+    sourceUrl: z.string(),
+    evidence: z.string().min(1).describe('Verbatim phrase from the source containing the code (and the rate if given)'),
+  })).max(8),
 });
 export type HsnExtraction = z.infer<typeof HsnExtraction>;
 
-/** Keeps the code and rate only when each appears verbatim in its cited page's evidence. */
-export function groundHsn(x: HsnExtraction, results: readonly SearchResult[]): HsnExtraction {
+export interface HsnPick { readonly code: string; readonly gstRatePercent: number | null; readonly sourceUrl: string; readonly evidence: string }
+
+/**
+ * Keeps candidates whose code (digits only) and rate appear verbatim in the cited page, then picks the
+ * candidate most supported by sources. Rates are kept only when every supporting source agrees.
+ */
+export function groundHsn(x: HsnExtraction, results: readonly SearchResult[]): HsnPick | null {
   const byUrl = new Map(results.map((r) => [r.url, r]));
-  const ok = (url: string, ev: string): boolean => { const src = byUrl.get(url); return !!src && isGrounded(ev, `${src.title} ${src.content}`); };
-  // HSN codes are often printed with spaces ("8302 10 00"); compare digits only.
-  const hsn = x.hsn && ok(x.hsn.sourceUrl, x.hsn.evidence) && x.hsn.evidence.replace(/[^\d]/g, ' ').replace(/(\d)\s(?=\d)/g, '$1').includes(x.hsn.code) ? x.hsn : null;
-  const gst = x.gstRatePercent && ok(x.gstRatePercent.sourceUrl, x.gstRatePercent.evidence) && numberAppearsIn(x.gstRatePercent.value, x.gstRatePercent.evidence) ? x.gstRatePercent : null;
-  return { hsn, gstRatePercent: hsn ? gst : null };
+  const digits = (s: string): string => s.replace(/\D/g, '');
+  const grounded = x.candidates.flatMap((c) => {
+    const src = byUrl.get(c.sourceUrl);
+    const code = digits(c.code);
+    if (!src || !/^\d{4,8}$/.test(code) || !isGrounded(c.evidence, `${src.title} ${src.content}`)) return [];
+    // Codes are often printed with spaces ("8302 10 10"): compare digit runs joined across single spaces.
+    if (!c.evidence.replace(/(\d)\s(?=\d)/g, '$1').includes(code)) return [];
+    const rate = c.gstRatePercent !== null && numberAppearsIn(c.gstRatePercent, c.evidence) ? c.gstRatePercent : null;
+    return [{ code, gstRatePercent: rate, sourceUrl: c.sourceUrl, evidence: c.evidence }];
+  });
+  if (!grounded.length) return null;
+  const support = (code: string): number => new Set(grounded.filter((g) => g.code === code || g.code.startsWith(code) || code.startsWith(g.code)).map((g) => g.sourceUrl)).size;
+  const best = [...grounded].sort((a, b) => support(b.code) - support(a.code) || b.code.length - a.code.length)[0];
+  const rates = new Set(grounded.filter((g) => g.code === best.code && g.gstRatePercent !== null).map((g) => g.gstRatePercent));
+  return { ...best, gstRatePercent: rates.size === 1 ? [...rates][0] : null };
 }
 
 export function extractHsn(llm: StructuredLlm, itemName: string, specs: string, results: readonly SearchResult[]): Promise<ExtractResult<HsnExtraction>> {
@@ -176,11 +195,11 @@ export function extractHsn(llm: StructuredLlm, itemName: string, specs: string, 
   return llm.extract({
     purpose: 'hsn lookup',
     schema: HsnExtraction,
-    toolName: 'record_hsn',
-    toolDescription: 'Record the HSN code and GST rate stated by the sources',
-    system: `${COMMON_RULES}\nFind the Indian HSN code (4 to 8 digits) and GST rate for the item from the sources only. Copy the evidence verbatim from the cited source. Use null for anything the sources do not state for this item.`,
+    toolName: 'record_hsn_candidates',
+    toolDescription: 'List the HSN codes the sources give for this item',
+    system: `${COMMON_RULES}\nList every Indian HSN code the sources give for this item or its material (up to 8), with the GST % printed next to it. HSN codes look like 8302, 830210 or 8302 10 10. For each, copy the shortest phrase containing the code verbatim from that source as evidence. Return an empty list only if no source gives a code for this kind of item.`,
     content: [{ text: `Item: ${itemName}\nSpecification: ${specs || 'not stated'}\n\nSources:\n${sources}` }],
-    maxTokens: 800,
+    maxTokens: 1200,
   });
 }
 // ---------- Bill / photo ----------
