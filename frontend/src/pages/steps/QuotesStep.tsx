@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, toBase64 } from '../../api';
 import { navigate } from '../../App';
 import { ErrorBox, EvidenceButton, Tag, useAction } from '../../components';
-import { inr } from '../../format';
+import { days, inr } from '../../format';
 import type { CaseDealer, Quote, QuoteCall } from '../../types';
 import s from '../../ui.module.css';
 import type { StepProps } from '../Workspace';
@@ -123,7 +123,7 @@ function DealerCard({ dealer, view, caseId, reload, editable }: { dealer: CaseDe
             <tbody>
               {latest.lines.map((l) => { const rl = req.lines.find((x) => x.lineId === l.lineId)!; return <tr key={l.lineId}><th scope="row">{rl.itemName}</th><td className={s.num}>{inr(l.unitPricePaise)} / {rl.unit} {latest.priceBasis === 'inclusiveOfGst' ? '(incl. GST)' : '+ GST'}</td></tr>; })}
               <tr><th scope="row">Freight</th><td className={s.num}>{latest.freight.kind === 'included' ? 'Included' : latest.freight.kind === 'charged' ? inr(latest.freight.amountPaise) : <Tag kind="warn">Not quoted</Tag>}</td></tr>
-              <tr><th scope="row">Delivery / payment</th><td className={s.num}>{latest.deliveryDays} days · {latest.payment.advancePercent}% advance</td></tr>
+              <tr><th scope="row">Delivery / payment</th><td className={s.num}>{days(latest.deliveryDays)} · {latest.payment.advancePercent}% advance</td></tr>
             </tbody>
           </table>
           <div className={s.small} style={{ padding: 8 }}>Evidence: {latest.evidenceIds.map((id) => <EvidenceButton key={id} caseId={caseId} evidenceId={id} label={st.evidence[id]?.kind ?? 'source'} />)}</div>
@@ -167,7 +167,7 @@ function DealerCard({ dealer, view, caseId, reload, editable }: { dealer: CaseDe
                       {c.reported.raw.unit_price ? <div>Price: {c.reported.raw.unit_price}</div> : c.reported.unitPricePaise !== null && <div>Price: {inr(c.reported.unitPricePaise)}</div>}
                       {c.reported.raw.first_price && c.reported.raw.first_price !== c.reported.raw.unit_price && <div>First price: {c.reported.raw.first_price}</div>}
                       {c.reported.moq !== null && <div>Min. order: {c.reported.moq}</div>}
-                      {c.reported.deliveryDays !== null && <div>Delivery: {c.reported.deliveryDays} days</div>}
+                      {c.reported.deliveryDays !== null && <div>Delivery: {days(c.reported.deliveryDays)}</div>}
                       {c.reported.raw.transport && <div>Transport: {c.reported.raw.transport}</div>}
                       {c.reported.raw.dispatch_from && <div>Dispatch from: {c.reported.raw.dispatch_from}</div>}
                       <div className={s.muted}>Unverified until the dealer confirms in writing.</div>

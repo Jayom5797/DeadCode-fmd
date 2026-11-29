@@ -3,6 +3,8 @@ const INR = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR',
 /** Display only: amounts arrive from the API as integer paise. */
 export const inr = (paise: number): string => INR.format(paise / 100);
 
+/** "1 day", "4 days". */
+export const days = (n: number): string => `${n} day${n === 1 ? '' : 's'}`;
 export const when = (iso: string): string => new Date(iso).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
 
 export const GST_STATES: readonly [string, string][] = [

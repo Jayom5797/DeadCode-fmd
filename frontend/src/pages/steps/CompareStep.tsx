@@ -1,6 +1,6 @@
 import { api } from '../../api';
 import { ErrorBox, EvidenceButton, Tag, useAction } from '../../components';
-import { inr } from '../../format';
+import { days, inr } from '../../format';
 import type { Quote } from '../../types';
 import s from '../../ui.module.css';
 import type { StepProps } from '../Workspace';
@@ -14,7 +14,7 @@ const BLOCKER_TEXT: Record<string, string> = {
 const fmtClaim = (field: string, v: unknown): string => {
   if (v === null || v === undefined) return 'not stated';
   if (field === 'unitPrice') return inr(v as number);
-  if (field === 'deliveryDays') return `${v as number} days`;
+  if (field === 'deliveryDays') return days(v as number);
   if (field === 'freight') { const f = v as { kind: string; amountPaise?: number }; return f.kind === 'included' ? 'included' : f.kind === 'unknown' ? 'unknown' : inr(f.amountPaise ?? 0); }
   if (field === 'payment') { const p = v as { advancePercent: number; balanceDue: string }; return `${p.advancePercent}% advance, balance ${p.balanceDue}`; }
   return JSON.stringify(v);
@@ -58,7 +58,7 @@ export function CompareStep({ view, caseId, reload, goTo }: StepProps) {
               <tr><th scope="row">Freight</th>{rec.evaluations.map((e) => <td key={e.quoteId} className={s.num}>{e.cost ? <>{inr(e.cost.freightPaise)}{e.cost.freightIsEstimate && <><br /><Tag kind="warn">estimate</Tag><div className={s.small}>{ev.freightEstimates[e.quoteId]?.basis}</div></>}</> : '—'}</td>)}</tr>
               <tr><th scope="row">GST</th>{rec.evaluations.map((e) => <td key={e.quoteId} className={s.num}>{e.cost ? <>{inr(e.cost.gst.total)}<div className={s.small}>{e.cost.supplyType === 'intraState' ? 'CGST + SGST' : 'IGST'}</div></> : '—'}</td>)}</tr>
               <tr className={s.total}><th scope="row">Total landed cost</th>{rec.evaluations.map((e) => <td key={e.quoteId} className={s.num}>{e.cost ? inr(e.cost.totalPaise) : <Tag kind="bad">{e.notComparableReason?.message ?? 'not comparable'}</Tag>}{!e.cost && ev.freightEstimateErrors[e.quoteId] && <div className={s.small}>{ev.freightEstimateErrors[e.quoteId]}</div>}</td>)}</tr>
-              <tr><th scope="row">Delivery</th>{quotes.map((q) => <td key={q.quoteId}>{q.deliveryDays} days</td>)}</tr>
+              <tr><th scope="row">Delivery</th>{quotes.map((q) => <td key={q.quoteId}>{days(q.deliveryDays)}</td>)}</tr>
               <tr><th scope="row">Payment</th>{quotes.map((q) => <td key={q.quoteId}>{q.payment.advancePercent}% advance</td>)}</tr>
               <tr><th scope="row">Score</th>{rec.evaluations.map((e) => <td key={e.quoteId}>{e.score ? <>{e.score.total.toFixed(0)}/100<div className={s.small}>cost {e.score.cost.toFixed(0)}/50 · spec {e.score.spec.toFixed(0)}/30 · delivery {e.score.delivery.toFixed(0)}/20</div></> : '—'}</td>)}</tr>
               <tr><th scope="row">Ready to approve</th>{rec.evaluations.map((e) => <td key={e.quoteId}>{ev.blockers[e.quoteId].length ? ev.blockers[e.quoteId].map((b, i) => <div key={i}><Tag kind="bad">{BLOCKER_TEXT[b.kind]}</Tag></div>) : <Tag kind="ok">Yes</Tag>}</td>)}</tr>
