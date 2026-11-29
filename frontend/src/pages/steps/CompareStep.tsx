@@ -48,7 +48,7 @@ export function CompareStep({ view, caseId, reload, goTo }: StepProps) {
             </p>
           </div>
         ) : <div className={`${s.alert} ${s.alertWarn}`}>No quote can be recommended yet: every quote either does not match the specification or is missing terms.</div>}
-        <div className={s.tblWrap}>
+        <div className={`${s.tblWrap} ${s.pinFirst}`}>
           <table className={s.tbl}>
             <thead><tr><th>Criteria</th>{rec.evaluations.map((e) => <th key={e.quoteId} className={e.quoteId === rec.recommendedQuoteId ? s.best : ''}>{name(e.quoteId)}<br />{e.quoteId === rec.recommendedQuoteId && <Tag kind="ok">Recommended</Tag>} {e.quoteId === rec.cheapestQuoteId && <Tag kind="gray">Lowest price</Tag>}</th>)}</tr></thead>
             <tbody>
@@ -90,7 +90,7 @@ function CommitmentCheck({ view, caseId, quoteId, editable, onAct, busy }: { vie
       <h2>Commitment check: {q.dealer.name}</h2>
       <p className={s.muted}>What the dealer said on calls is compared with the written quote. You cannot approve while they differ.</p>
       {checks.length ? (
-        <div className={s.tblWrap}>
+        <div className={`${s.tblWrap} ${s.cardsWrap}`}>
           <table className={s.tbl}>
             <thead><tr><th>Term</th><th>Said on call</th><th>Written quote</th><th>Result</th></tr></thead>
             <tbody>
@@ -100,9 +100,9 @@ function CommitmentCheck({ view, caseId, quoteId, editable, onAct, busy }: { vie
                 return (
                   <tr key={c.claimId} className={c.status === 'conflict' && !resolved ? s.rowBad : ''}>
                     <th scope="row">{c.field}{c.lineId ? ` (${st.requirement!.lines.find((l) => l.lineId === c.lineId)?.itemName})` : ''}</th>
-                    <td>{fmtClaim(c.field, c.claimed)} {claim && <EvidenceButton caseId={caseId} evidenceId={claim.source.evidenceId} label="Call" />}</td>
-                    <td>{fmtClaim(c.field, c.quoted)} {q.evidenceIds.slice(-1).map((id) => <EvidenceButton key={id} caseId={caseId} evidenceId={id} label="Quote" />)}</td>
-                    <td>{c.status === 'consistent' ? <Tag kind="ok">Matches</Tag> : resolved ? <Tag kind="ok">You accepted the written quote</Tag> : (
+                    <td data-label="Said on call">{fmtClaim(c.field, c.claimed)} {claim && <EvidenceButton caseId={caseId} evidenceId={claim.source.evidenceId} label="Call" />}</td>
+                    <td data-label="Written quote">{fmtClaim(c.field, c.quoted)} {q.evidenceIds.slice(-1).map((id) => <EvidenceButton key={id} caseId={caseId} evidenceId={id} label="Quote" />)}</td>
+                    <td data-label="Result">{c.status === 'consistent' ? <Tag kind="ok">Matches</Tag> : resolved ? <Tag kind="ok">You accepted the written quote</Tag> : (
                       <>
                         <Tag kind="bad">Differs</Tag>{' '}
                         {editable && <button className={`${s.btn} ${s.sm}`} disabled={busy} onClick={() => void onAct(() => api.post(`/cases/${caseId}/claims/${c.claimId}/resolve`))}>Accept written quote</button>}

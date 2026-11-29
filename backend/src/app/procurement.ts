@@ -88,7 +88,11 @@ export class ProcurementService {
 
   /** Map search for the buyer's shop or delivery address; the buyer confirms the result before using it. */
   async findPlace(query: string): Promise<{ lat: number; lng: number; label: string }> {
-    const hit = await this.x.maps.geocode(query);
+    // OpenStreetMap often misses full Indian addresses ("Navghar, Vasai East, Vasai"); drop leading parts until
+    // a place matches. The returned label names what was found, so a coarser match is visible to the buyer.
+    const parts = query.split(',').map((p) => p.trim()).filter(Boolean);
+    let hit: { lat: number; lng: number; label: string } | null = null;
+    for (let i = 0; i < parts.length && !hit; i++) hit = await this.x.maps.geocode(parts.slice(i).join(', '));
     if (!hit) throw new AppError('VALIDATION', `Could not find "${query}" on the map`, 'Add the area or a landmark and the city, e.g. "Vasai West, Palghar"');
     return hit;
   }

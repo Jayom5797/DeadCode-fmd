@@ -48,7 +48,7 @@ export function LedgerStep({ caseId }: StepProps) {
             <button className={`${s.btn} ${s.sec} ${s.sm}`} onClick={() => void load.run()}>Verify again</button>
             <button className={`${s.btn} ${s.sec} ${s.sm}`} onClick={download}>Download record (JSON)</button>
           </div>
-          <div className={s.tblWrap}>
+          <div className={`${s.tblWrap} ${s.cardsWrap} ${s.timeline}`}>
             <table className={s.tbl}>
               <thead><tr><th>#</th><th>When</th><th>What happened</th><th>By</th><th>Evidence</th></tr></thead>
               <tbody>
@@ -56,10 +56,10 @@ export function LedgerStep({ caseId }: StepProps) {
                   const actor = (e.payload as { actor: { kind: string } }).actor.kind;
                   return (
                     <tr key={e.seq}>
-                      <td>{e.seq}</td><td className={s.small}>{when(e.at)}</td>
-                      <td>{LABEL[e.type] ?? e.type}<div className={`${s.mono} ${s.muted}`}>{e.hash.slice(0, 16)}…</div></td>
-                      <td><Tag kind={actor === 'buyer' ? 'info' : actor === 'dealer' ? 'ok' : 'gray'}>{actor === 'buyer' ? 'You' : actor === 'dealer' ? 'Dealer' : 'FindMyDeal'}</Tag></td>
-                      <td>{e.evidenceIds.map((id) => <EvidenceButton key={id} caseId={caseId} evidenceId={id} label="Open" />)}</td>
+                      <td className={`${s.cellInline} ${s.muted}`}>{e.seq}</td><td className={`${s.small} ${s.cellInline} ${s.muted}`}>{when(e.at)}</td>
+                      <td className={s.timelineWhat}>{LABEL[e.type] ?? e.type}<div className={`${s.mono} ${s.muted}`}>{e.hash.slice(0, 16)}…</div></td>
+                      <td className={s.cellInline}><Tag kind={actor === 'buyer' ? 'info' : actor === 'dealer' ? 'ok' : 'gray'}>{actor === 'buyer' ? 'You' : actor === 'dealer' ? 'Dealer' : 'FindMyDeal'}</Tag></td>
+                      <td className={s.cellInline}>{e.evidenceIds.map((id) => <EvidenceButton key={id} caseId={caseId} evidenceId={id} label="Open" />)}</td>
                     </tr>
                   );
                 })}

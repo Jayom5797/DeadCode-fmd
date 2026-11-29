@@ -384,5 +384,6 @@ describe('shop location checks', () => {
     const h = harness({});
     await expect(h.svc.findPlace('Navghar, Vasai East')).resolves.toMatchObject({ label: 'Navghar, Vasai East' });
     await expect(h.svc.findPlace('Atlantis')).rejects.toThrow(/Could not find "Atlantis"/);
+    await expect(h.svc.findPlace('Atlantis Lane, Pune')).resolves.toMatchObject({ label: 'Pune' });
   });
 });
