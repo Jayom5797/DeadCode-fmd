@@ -81,6 +81,14 @@ interface Session {
  *   "state"   (tenantId, PublicState)   on every status change
  *   "message" (InboundMessage)          for each new text/image/PDF from a phone number
  */
+/**
+ * A device is linked once WhatsApp has given it an identity. Pairing-code links also set `registered`, but QR links
+ * leave it false and only set `me`, so checking `registered` alone dropped QR-linked sessions on every restart.
+ */
+export function isLinked(creds: { registered?: boolean; me?: unknown }): boolean {
+  return !!creds.registered || !!creds.me;
+}
+
 export class SessionManager extends EventEmitter {
   private readonly sessions = new Map<string, Session>();
 
@@ -184,7 +192,7 @@ export class SessionManager extends EventEmitter {
 
   private async start(tenantId: string, link: LinkMethod | null): Promise<void> {
     const auth = await useStoredAuthState(this.store, tenantId);
-    if (!link && !auth.state.creds.registered) throw notLinked();
+    if (!link && !isLinked(auth.state.creds)) throw notLinked();
     const session: Session = this.sessions.get(tenantId) ?? { sock: null, state: blank('connecting'), link, pairingRequested: false, manualStop: false, attempts: 0, seen: [], timer: null };
     session.link = link ?? session.link;
     session.pairingRequested = false;
@@ -199,14 +207,14 @@ export class SessionManager extends EventEmitter {
 
     sock.ev.on('connection.update', (u) => {
       if (session.sock !== sock) return;
-      if (u.qr && !auth.state.creds.registered) void this.onQr(tenantId, session, sock, u.qr, log);
+      if (u.qr && !isLinked(auth.state.creds)) void this.onQr(tenantId, session, sock, u.qr, log);
       if (u.connection === 'open') {
         session.attempts = 0;
         const phoneE164 = jidToE164(sock.user?.id) ?? null;
         this.setState(tenantId, { ...blank('connected'), phoneE164 });
         void registry.put(this.store, tenantId, { phoneE164, linkedAt: dayjs().toISOString() }).catch((e) => log.error({ err: e }, 'registry update failed'));
       }
-      if (u.connection === 'close') void this.onClose(tenantId, session, auth.state.creds.registered, u.lastDisconnect?.error, log);
+      if (u.connection === 'close') void this.onClose(tenantId, session, isLinked(auth.state.creds), u.lastDisconnect?.error, log);
     });
 
     sock.ev.on('messages.upsert', ({ messages, type }) => {

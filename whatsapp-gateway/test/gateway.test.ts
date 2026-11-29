@@ -9,7 +9,7 @@ import { createForwarder } from '../src/forwarder.js';
 import { DAILY_NEW_RECIPIENTS, MIN_GAP_MS, SendPacer } from '../src/pacing.js';
 import { assertTenantId, e164ToDigits, formatPairingCode, jidToE164 } from '../src/phone.js';
 import { createGatewayServer } from '../src/server.js';
-import { InboundMessage, SessionManager, SocketFactory } from '../src/sessions.js';
+import { InboundMessage, isLinked, SessionManager, SocketFactory } from '../src/sessions.js';
 
 const logger = pino({ level: 'silent' });
 const TENANT = 'a1037d8a-2051-7065-a5fc-5949361b4483';
@@ -125,6 +125,18 @@ describe('session manager', () => {
     await vi.waitFor(() => expect(manager.state(TENANT).status).toBe('disconnected'));
     expect(manager.state(TENANT).error).toMatch(/expired/);
     expect(sockets).toHaveLength(1);
+  });
+
+  test('restores a QR-linked tenant (identity set, "registered" false) after restart', async () => {
+    const { manager, sockets, store } = setup();
+    const creds = { ...initAuthCreds(), registered: false, me: { id: '919800000001:2@s.whatsapp.net' } };
+    await store.putMany(credsPk(TENANT), [{ sk: 'creds', value: JSON.stringify(creds, BufferJSON.replacer) }]);
+    await registry.put(store, TENANT, { phoneE164: '+919800000001', linkedAt: 'x' });
+    await manager.restoreAll();
+    expect(sockets).toHaveLength(1);
+    sockets[0].fire('connection.update', { connection: 'open' });
+    expect(manager.state(TENANT).status).toBe('connected');
+    expect(isLinked({ registered: false })).toBe(false);
   });
 
   test('restores linked tenants after restart and reconnects after a drop', async () => {
