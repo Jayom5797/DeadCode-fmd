@@ -146,7 +146,7 @@ function DealerCard({ dealer, view, caseId, reload, editable }: { dealer: CaseDe
           <span className={s.small}>Call for quote in</span>
           {(['hi', 'mr', 'en'] as const).map((lang) => (
             <button key={lang} className={`${s.btn} ${s.sec} ${s.sm}`} disabled={act.busy || activeCall}
-              onClick={() => { if (window.confirm(`Call ${dealer.name} now? The AI agent says it is calling for you, that the call is recorded, and asks only for availability, price, minimum order and delivery. It does not see your price limits.`)) void act.run(() => api.post('/quotes/call', { procurement_request_id: caseId, dealer_id: dealer.dealerId, language: lang })); }}>
+              onClick={() => { if (window.confirm(`Call ${dealer.name} now? The AI agent says it is calling for you, that the call is recorded, and asks for availability, price, their best price, minimum order and delivery. It never offers a price itself and does not see your limits.`)) void act.run(() => api.post('/quotes/call', { procurement_request_id: caseId, dealer_id: dealer.dealerId, language: lang })); }}>
               {{ hi: 'Hindi', mr: 'Marathi', en: 'English' }[lang]}
             </button>
           ))}

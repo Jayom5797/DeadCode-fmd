@@ -36,7 +36,8 @@ export interface CallingProvider {
 /** Values the provider's own model reports after the call. Shown labelled; never used for comparison without our own grounded extraction. */
 export const OMNIDIM_EXTRACTED_VARIABLES = [
   { key: 'is_available', prompt: 'Does the dealer have the requested item available? Answer yes, no or unclear.' },
-  { key: 'unit_price', prompt: 'Price per unit the dealer quoted, in rupees, exactly as said. Empty if not quoted.' },
+  { key: 'unit_price', prompt: 'Final price per unit the dealer offered, in rupees, exactly as said: their best price if they gave a lower one when asked. Empty if not quoted.' },
+  { key: 'first_price', prompt: 'First price per unit the dealer quoted before being asked for their best price, in rupees. Empty if not quoted.' },
   { key: 'moq', prompt: 'Minimum order quantity the dealer stated, as a number. Empty if not stated.' },
   { key: 'delivery_days', prompt: 'Delivery time the dealer stated, in days. Empty if not stated.' },
   { key: 'gst', prompt: 'What the dealer said about GST: included, extra, or the rate. Empty if not stated.' },

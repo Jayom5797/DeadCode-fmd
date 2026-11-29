@@ -150,7 +150,19 @@ function MandateForm({ view, caseId, reload, goTo }: StepProps) {
   const [maxDays, setMaxDays] = useState(m?.maxDeliveryDays ? String(m.maxDeliveryDays) : '');
   const [allowCalls, setAllowCalls] = useState(m?.allowCalls ?? false);
   const [rate, setRate] = useState(m?.freightRatePaisePerKm ? String(m.freightRatePaisePerKm / 100) : '');
+  const [formError, setFormError] = useState<string | null>(null);
+  const limitProblems = (): string[] => req.lines.flatMap((l) => {
+    const t = lines[l.lineId].target.trim();
+    const w = lines[l.lineId].walk.trim();
+    if (!t || !w) return [`${l.itemName}: enter both a target and a walk-away price`];
+    if (!(Number(t) > 0) || !(Number(w) > 0)) return [`${l.itemName}: prices must be more than ₹0`];
+    if (Number(w) < Number(t)) return [`${l.itemName}: walk-away (₹${w}) must be at least the target (₹${t})`];
+    return [];
+  });
   const save = useAction(async () => {
+    const problems = limitProblems();
+    setFormError(problems.length ? problems.join('. ') : null);
+    if (problems.length) return;
     const paise = (r: string): number => Math.round(Number(r) * 100);
     await api.put(`/cases/${caseId}/mandate`, {
       lines: Object.fromEntries(req.lines.map((l) => [l.lineId, { targetPaise: paise(lines[l.lineId].target), walkAwayPaise: paise(lines[l.lineId].walk) }])),
@@ -159,11 +171,16 @@ function MandateForm({ view, caseId, reload, goTo }: StepProps) {
     await reload();
   });
   const editable = st.status === 'sourcing' || st.status === 'deciding';
+  const blockers = [
+    ...(!Object.keys(st.dealers).length ? ['add at least one dealer'] : []),
+    ...(!m ? ['save your limits'] : []),
+  ];
   return (
     <section className={s.panel}>
       <h2>Your negotiation limits</h2>
       <p className={s.muted}>FindMyDeal counters at your target price and never agrees above your walk-away price. These are never shown to dealers.</p>
-      <form onSubmit={(e) => { e.preventDefault(); void save.run(); }}>
+      <p className={s.small}><strong>Target</strong> is the price you hope to pay. <strong>Walk-away</strong> is the most you would pay; above it, FindMyDeal stops negotiating. Both are needed for every item.</p>
+      <form noValidate onSubmit={(e) => { e.preventDefault(); void save.run(); }}>
         <div className={s.tblWrap}>
           <table className={s.tbl}>
             <thead><tr><th>Item</th><th className={s.num}>Quantity</th><th>Target price per unit (₹)</th><th>Walk-away price per unit (₹)</th></tr></thead>
@@ -184,11 +201,13 @@ function MandateForm({ view, caseId, reload, goTo }: StepProps) {
           <div><label className={s.label}><input type="checkbox" checked={allowCalls} disabled={!editable} onChange={(e) => setAllowCalls(e.target.checked)} /> Allow AI phone calls to dealers</label><span className={`${s.small} ${s.muted}`}>Calls always start by saying they are from an AI assistant on your behalf.</span></div>
         </div>
         {m && <p className={s.small}>Saved: {req.lines.map((l) => `${l.itemName} target ${inr(m.lines[l.lineId].targetPaise)}, walk-away ${inr(m.lines[l.lineId].walkAwayPaise)}`).join(' · ')}</p>}
+        {formError && <div className={`${s.alert} ${s.alertBad}`} role="alert">{formError}</div>}
         <ErrorBox error={save.error} />
         <div className={s.actions}>
-          {editable && <button className={s.btn} disabled={save.busy}>Save limits</button>}
+          {editable && <button className={s.btn} disabled={save.busy}>{save.busy ? 'Saving…' : 'Save limits'}</button>}
           <span className={s.spacer} />
-          <button type="button" className={`${s.btn} ${s.sec}`} disabled={!m || !Object.keys(st.dealers).length} onClick={() => goTo(3)}>Continue to quotes</button>
+          {blockers.length > 0 && <span className={`${s.small} ${s.muted}`}>To continue: {blockers.join(' and ')}.</span>}
+          <button type="button" className={`${s.btn} ${s.sec}`} disabled={blockers.length > 0} onClick={() => goTo(3)}>Continue to quotes</button>
         </div>
       </form>
     </section>

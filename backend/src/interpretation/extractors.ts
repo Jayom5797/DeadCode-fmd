@@ -354,7 +354,7 @@ export function extractQuote(
     schema: QuoteExtraction,
     toolName: 'record_dealer_quote',
     toolDescription: 'Record exactly what the dealer offered',
-    system: `${COMMON_RULES}\nRecord only what the DEALER stated or agreed to. For a call, ignore prices the agent proposed unless the dealer accepted them in their own words. offeredSpecs: only spec values the dealer stated, using the given keys. GST: "extra", "+GST" means exclusiveOfGst; "incl. GST" means inclusiveOfGst.`,
+    system: `${COMMON_RULES}\nRecord only what the DEALER stated or agreed to. For a call, ignore prices the agent proposed unless the dealer accepted them in their own words. If the dealer gave more than one price for an item (for example a first price, then a best price when asked), record the last price the dealer offered and quote those words. offeredSpecs: only spec values the dealer stated, using the given keys. GST: "extra", "+GST" means exclusiveOfGst; "incl. GST" means inclusiveOfGst.`,
     content: [...(attachment ? [attachment] : []), { text: `Our requirement:\n${req}\n\n${label}:\n"""${text}"""` }],
     maxTokens: 2000,
     vision: !!attachment,
