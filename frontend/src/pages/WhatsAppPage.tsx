@@ -1,8 +1,8 @@
 import { FormEvent, useEffect, useState } from 'react';
 import { io, Socket } from 'socket.io-client';
 import { idToken } from '../auth';
-import { ErrorBox, Tag, useAction } from '../components';
-import { IconRefresh } from '../icons';
+import { ErrorBox, Tag, useAction, Waves } from '../components';
+import { IconRefresh, IconShield } from '../icons';
 import s from '../ui.module.css';
 import { DealerContacts } from './DealerContacts';
 
@@ -87,65 +87,72 @@ export function WhatsAppPage() {
   const linking = st === 'qr' || st === 'pairing' || st === 'connecting';
 
   return (
-    <div className={s.waPage}>
-      <section className={s.panel}>
+    <>
+      <section className={`${s.heroBg} ${s.heroCard}`} aria-labelledby="wa-title">
         <div className={s.eyebrow}>WhatsApp</div>
-        <h1>Link your WhatsApp</h1>
-        <p className={s.muted}>
+        <h1 id="wa-title" className={s.heroTitle}>{st === 'connected' ? 'Your WhatsApp is linked' : 'Link your WhatsApp'}</h1>
+        <p className={s.heroSub}>
           FindMyDeal sends quote requests, follow-ups and agreements from your own WhatsApp number, and reads dealer replies, photos and PDFs.
-          It works like WhatsApp Web: your phone stays the main device. Nothing is sent without your approval in a purchase.
+          It works like WhatsApp Web: your phone stays the main device.
         </p>
-        <details className={s.waNote}>
-          <summary>About this connection</summary>
-          <p>This uses an unofficial WhatsApp Web connection. WhatsApp may restrict numbers that message many new contacts. Use a number you can afford to have restricted; messages are spaced out and limited to 40 new contacts a day.</p>
-        </details>
-        <div className={s.waStatus}>
-          <strong>Status:</strong> <Tag kind={kind}>{label}</Tag>
-          {state?.phoneE164 && <span>{state.phoneE164}</span>}
-          <span className={`${s.small} ${s.muted}`}>{live ? 'Live' : 'Live updates offline'}</span>
-        </div>
-        {state?.error && <div className={`${s.alert} ${s.alertBad}`}>{state.error}</div>}
-        <ErrorBox error={act.error} />
-
-        {st === 'qr' && state?.qr && (
-          <div className={`${s.ask} ${s.waCodeBox}`}>
-            <img className={s.waQr} src={state.qr} alt="WhatsApp link QR code" width={280} height={280} />
-            <p>On your phone: WhatsApp → Settings → Linked devices → Link a device, then scan this code. It refreshes automatically.</p>
-            <button className={`${s.btn} ${s.sec} ${s.sm}`} disabled={act.busy} onClick={newQr}><IconRefresh />Get a new QR code</button>
-          </div>
-        )}
-        {st === 'pairing' && state?.pairingCode && (
-          <div className={`${s.ask} ${s.waCodeBox}`}>
-            <div className={s.waPairCode}>{state.pairingCode}</div>
-            <p>On your phone: WhatsApp → Settings → Linked devices → Link a device → <em>Link with phone number instead</em>, then enter this code.</p>
-            <button className={`${s.btn} ${s.sec} ${s.sm}`} disabled={act.busy || !toE164(phone)} onClick={requestCode}><IconRefresh />{act.busy ? 'Getting a new code…' : 'Get a new code'}</button>
-            {!toE164(phone) && <p className={`${s.small} ${s.muted}`}>Enter your WhatsApp number below to get a new code.</p>}
-          </div>
-        )}
-
-        {st !== 'connected' && (
-          <>
-            <div className={s.actions}>
-              <button className={s.btn} disabled={act.busy || st === 'qr' || st === 'connecting'} onClick={newQr}>Link with QR code</button>
-              {!linking && <button className={`${s.btn} ${s.sec}`} disabled={act.busy} onClick={reconnect}>Reconnect saved session</button>}
-            </div>
-            <form className={s.waPairForm} onSubmit={pair}>
-              <label className={s.small} htmlFor="wa-phone">Or link with an 8-character code. Your WhatsApp number:</label>
-              <div className={s.waPairRow}>
-                <input id="wa-phone" className={s.input} inputMode="tel" required pattern="[+\d\s-]{10,16}" placeholder="98220 12345" value={phone} onChange={(e) => setPhone(e.target.value)} />
-                <button className={`${s.btn} ${s.sec}`} disabled={act.busy || st === 'connecting'}>{st === 'pairing' ? 'Get a new code' : 'Get pairing code'}</button>
-              </div>
-            </form>
-          </>
-        )}
-        {st === 'connected' && (
-          <div className={s.actions}>
+        <div className={`${s.glass} ${s.prompt}`}>
+          <div className={s.waStatus}>
+            <span className={`${s.waDot} ${st === 'connected' ? s.waDotOn : linking ? s.waDotWait : ''}`} aria-hidden="true" />
+            <strong>Status:</strong> <Tag kind={kind}>{label}</Tag>
+            {state?.phoneE164 && <span className={s.waPhone}>{state.phoneE164}</span>}
             <span className={s.spacer} />
-            <button className={`${s.btn} ${s.danger}`} disabled={act.busy} onClick={() => { if (window.confirm('Unlink WhatsApp from FindMyDeal? Dealer replies will no longer be read.')) void act.run(() => gw('POST', '/disconnect')); }}>Disconnect</button>
+            <span className={`${s.small} ${s.muted}`}>{live ? 'Live' : 'Live updates offline'}</span>
           </div>
-        )}
+          {state?.error && <div className={`${s.alert} ${s.alertBad}`}>{state.error}</div>}
+          <ErrorBox error={act.error} />
+
+          {st === 'qr' && state?.qr && (
+            <div className={`${s.ask} ${s.waCodeBox}`}>
+              <img className={s.waQr} src={state.qr} alt="WhatsApp link QR code" width={280} height={280} />
+              <p>On your phone: WhatsApp → Settings → Linked devices → Link a device, then scan this code. It refreshes automatically.</p>
+              <button className={`${s.btn} ${s.sec} ${s.sm}`} disabled={act.busy} onClick={newQr}><IconRefresh />Get a new QR code</button>
+            </div>
+          )}
+          {st === 'pairing' && state?.pairingCode && (
+            <div className={`${s.ask} ${s.waCodeBox}`}>
+              <div className={s.waPairCode}>{state.pairingCode}</div>
+              <p>On your phone: WhatsApp → Settings → Linked devices → Link a device → <em>Link with phone number instead</em>, then enter this code.</p>
+              <button className={`${s.btn} ${s.sec} ${s.sm}`} disabled={act.busy || !toE164(phone)} onClick={requestCode}><IconRefresh />{act.busy ? 'Getting a new code…' : 'Get a new code'}</button>
+              {!toE164(phone) && <p className={`${s.small} ${s.muted}`}>Enter your WhatsApp number below to get a new code.</p>}
+            </div>
+          )}
+
+          {st !== 'connected' && (
+            <>
+              <div className={s.actions}>
+                <button className={s.btn} disabled={act.busy || st === 'qr' || st === 'connecting'} onClick={newQr}>Link with QR code</button>
+                {!linking && <button className={`${s.btn} ${s.sec}`} disabled={act.busy} onClick={reconnect}>Reconnect saved session</button>}
+              </div>
+              <form className={s.waPairForm} onSubmit={pair}>
+                <label className={s.small} htmlFor="wa-phone">Or link with an 8-character code. Your WhatsApp number:</label>
+                <div className={s.waPairRow}>
+                  <input id="wa-phone" className={s.input} inputMode="tel" required pattern="[+\d\s-]{10,16}" placeholder="98220 12345" value={phone} onChange={(e) => setPhone(e.target.value)} />
+                  <button className={`${s.btn} ${s.sec}`} disabled={act.busy || st === 'connecting'}>{st === 'pairing' ? 'Get a new code' : 'Get pairing code'}</button>
+                </div>
+              </form>
+            </>
+          )}
+          {st === 'connected' && (
+            <div className={s.promptRow}>
+              <span className={`${s.small} ${s.muted}`}>Quote requests and agreements go out from this number after you approve them in a purchase.</span>
+              <span className={s.spacer} />
+              <button className={`${s.btn} ${s.danger}`} disabled={act.busy} onClick={() => { if (window.confirm('Unlink WhatsApp from FindMyDeal? Dealer replies will no longer be read.')) void act.run(() => gw('POST', '/disconnect')); }}>Disconnect</button>
+            </div>
+          )}
+          <details className={s.waNote}>
+            <summary>About this connection</summary>
+            <p>This uses an unofficial WhatsApp Web connection. WhatsApp may restrict numbers that message many new contacts. Use a number you can afford to have restricted; messages are spaced out and limited to 40 new contacts a day.</p>
+          </details>
+        </div>
+        <div className={s.trustNote}><IconShield />Nothing is sent without your approval in a purchase.</div>
+        <Waves />
       </section>
       <DealerContacts />
-    </div>
+    </>
   );
 }

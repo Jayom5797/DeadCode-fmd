@@ -325,13 +325,16 @@ textarea.input { min-height: 110px; resize: vertical; }
 .sumActions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .toggle { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
 
-/* ---------- WhatsApp page ---------- */
-.waPage { max-width: 820px; margin: 0 auto; }
-.waNote { margin: 12px 0 4px; font-size: 14px; color: var(--muted); }
+/* ---------- WhatsApp page (same hero + card grid layout as the Purchases page) ---------- */
+.waNote { margin: 14px 0 0; padding-top: 12px; border-top: 1px solid rgba(15, 23, 42, .08); font-size: 14px; color: var(--muted); }
 .waNote summary { cursor: pointer; font-weight: 600; color: var(--ink); width: fit-content; padding: 2px 0; }
 .waNote summary:hover { color: var(--brand); }
 .waNote p { margin: 8px 0 0; padding: 10px 14px; border-radius: 12px; background: var(--warn-bg); color: var(--warn); }
-.waStatus { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 16px; }
+.waStatus { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.waDot { width: 10px; height: 10px; border-radius: 50%; background: #9aa3b2; flex: none; }
+.waDotOn { background: #22a55a; box-shadow: 0 0 0 4px rgba(34, 165, 90, .18); }
+.waDotWait { background: #e0a100; box-shadow: 0 0 0 4px rgba(224, 161, 0, .18); }
+.waPhone { font-weight: 700; font-variant-numeric: tabular-nums; }
 .waCodeBox { text-align: center; margin-top: 14px; display: flex; flex-direction: column; align-items: center; gap: 6px; }
 .waCodeBox p { margin: 0; }
 .waQr { width: min(280px, 100%); height: auto; }
@@ -341,22 +344,18 @@ textarea.input { min-height: 110px; resize: vertical; }
 .waPairRow { display: flex; gap: 10px; flex-wrap: wrap; }
 .waPairRow .input { flex: 1 1 200px; max-width: 280px; }
 
-/* Dealer contacts (all purchases) */
-.contactsHead { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
-.contactsHead h2 { margin: 0; }
-.contactGroup { border: 1px solid var(--line); border-radius: 18px; padding: 16px; margin-top: 14px; background: var(--surface-2); }
-.contactGroupHead { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.contactGroupId { min-width: 0; }
-.contactGroupId .eyebrow { margin-bottom: 2px; }
-.contactCaseId { font-family: ui-monospace, Consolas, monospace; font-size: 14px; font-weight: 700; overflow-wrap: anywhere; }
-.contactItems { list-style: none; padding: 0; margin: 10px 0 0; display: flex; flex-wrap: wrap; gap: 6px; }
-.contactItems li { font-size: 13px; font-weight: 600; background: var(--brand-bg); color: var(--brand-d); border-radius: 999px; padding: 3px 12px; }
-.contactList { list-style: none; padding: 0; margin: 12px 0 0; display: flex; flex-direction: column; gap: 8px; }
-.contact { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; gap: 12px; align-items: center; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; }
-.contactAvatar { width: 40px; height: 40px; border-radius: 12px; background: var(--brand-bg); color: var(--brand); display: grid; place-items: center; font-weight: 800; font-size: 17px; }
-.contactMain { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
-.contactName { font-size: 15.5px; overflow-wrap: anywhere; }
-.contactPhone { display: flex; align-items: center; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+/* Dealer contact cards (all purchases), built on the purchase card (.pCard) */
+.cCard { cursor: default; height: 100%; }
+.cCard:hover { transform: none; }
+.cCard .pCardTitle { overflow-wrap: anywhere; }
+.contactAvatar { width: 40px; height: 40px; border-radius: 14px; background: var(--brand-bg); color: var(--brand); display: grid; place-items: center; font-weight: 800; font-size: 17px; }
+.cPhone { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 6px; padding: 10px 12px; border-radius: 12px; background: var(--surface-2); }
+.cPurchase { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 2px; }
+.cPurchase .eyebrow { margin-bottom: 0; }
+.cCaseId { font-size: 12.5px; font-weight: 700; color: var(--ink); }
+.cOpen { margin-top: 10px; align-self: flex-start; }
+.contactItems { list-style: none; padding: 0; margin: 8px 0 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.contactItems li { font-size: 12.5px; font-weight: 600; background: var(--brand-bg); color: var(--brand-d); border-radius: 999px; padding: 3px 10px; }
 .contactTel { font-weight: 700; font-variant-numeric: tabular-nums; color: var(--ink); text-decoration: none; white-space: nowrap; }
 .contactTel:hover { color: var(--brand); text-decoration: underline; }
 
@@ -405,10 +404,7 @@ textarea.input { min-height: 110px; resize: vertical; }
   /* WhatsApp page and dealer contacts */
   .waPairRow .input { max-width: none; flex-basis: 100%; }
   .waPairRow .btn { flex: 1 1 100%; }
-  .contactGroup { padding: 12px; }
-  .contactGroupHead .btn { width: 100%; }
-  .contact { grid-template-columns: 40px minmax(0, 1fr); }
-  .contactPhone { grid-column: 1 / -1; justify-content: space-between; padding-top: 8px; border-top: 1px solid var(--line); }
+  .cOpen { align-self: stretch; }
 
   /* Dealer search results: compact shop cards, 5 at a time. */
   .cardsWrap .tbl tr.phoneHidden { display: none; }
